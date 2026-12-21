@@ -1,0 +1,143 @@
+import Papa from 'papaparse';
+import type { Product } from '../types/catalog.ts';
+import { extractDriveFileId } from './drive.ts';
+import { cleanText, normalizeArabic, parsePriceValue } from './text.ts';
+
+const REQUIRED_HEADERS = {
+  code: normalizeArabic('الكود'),
+  name: normalizeArabic('اسم الصنف'),
+  family: normalizeArabic('العائلة'),
+  group: normalizeArabic('المجموعة'),
+  price: normalizeArabic('سعر البيع'),
+  image: normalizeArabic('لينك الصورة'),
+} as const;
+
+type HeaderKey = keyof typeof REQUIRED_HEADERS;
+
+export function looksLikeHtmlResponse(body: string, contentType?: string | null): boolean {
+  if (contentType && contentType.toLowerCase().includes('text/html')) {
+    return true;
+  }
+  const head = body.replace(/^\uFEFF/, '').trimStart().slice(0, 200).toLowerCase();
+  return (
+    head.startsWith('<!doctype html') ||
+    head.startsWith('<html') ||
+    head.startsWith('<head') ||
+    head.startsWith('<body') ||
+    head.startsWith('<script')
+  );
+}
+
+/**
+ * Parses a Google Sheet CSV export using papaparse.
+ * - Matches columns strictly by header name (never by position)
+ * - Strips hidden RTL/LTR marks and trims all values
+ * - Keeps `code` strictly as a string
+ * - Skips rows with an empty code
+ * - Keeps the FIRST row when duplicate codes occur
+ * - Parses prices containing commas or Arabic digits
+ * - Throws on HTML payloads, parse failures, missing required headers, or empty catalog
+ */
+export function parseCatalogCsv(csvText: string, contentType?: string | null): Product[] {
+  const raw = String(csvText ?? '');
+  if (!raw.trim()) {
+    throw new Error('ملف البيانات فارغ.');
+  }
+  if (looksLikeHtmlResponse(raw, contentType)) {
+    throw new Error('تم استلام صفحة HTML بدلاً من ملف CSV. تأكد من صلاحية مشاركة الشيت.');
+  }
+
+  const sanitized = raw.replace(/^\uFEFF/, '');
+  const parsed = Papa.parse<Record<string, string>>(sanitized, {
+    header: true,
+    skipEmptyLines: 'greedy',
+    transformHeader: (header) => normalizeArabic(header),
+    transform: (value) => cleanText(value),
+  });
+
+  if (parsed.errors.length > 0 && parsed.data.length === 0) {
+    throw new Error(`فشل قراءة ملف CSV: ${parsed.errors[0]?.message ?? 'خطأ غير معروف'}`);
+  }
+
+  const actualHeaders = new Set((parsed.meta.fields ?? []).map((h) => normalizeArabic(h)));
+
+  const headerMap: Record<HeaderKey, string> = {
+    code: REQUIRED_HEADERS.code,
+    name: REQUIRED_HEADERS.name,
+    family: REQUIRED_HEADERS.family,
+    group: REQUIRED_HEADERS.group,
+    price: REQUIRED_HEADERS.price,
+    image: REQUIRED_HEADERS.image,
+  };
+
+  const missingHeaders: string[] = [];
+  if (!actualHeaders.has(headerMap.code)) missingHeaders.push('الكود');
+  if (!actualHeaders.has(headerMap.name)) missingHeaders.push('اسم الصنف');
+  if (!actualHeaders.has(headerMap.family)) missingHeaders.push('العائلة');
+  if (!actualHeaders.has(headerMap.group)) missingHeaders.push('المجموعة');
+  if (!actualHeaders.has(headerMap.price)) missingHeaders.push('سعر البيع');
+  if (!actualHeaders.has(headerMap.image)) missingHeaders.push('لينك الصورة');
+
+  if (missingHeaders.length > 0) {
+    throw new Error(`أعمدة مفقودة في الجدول: ${missingHeaders.join('، ')}`);
+  }
+
+  const seenCodes = new Set<string>();
+  const products: Product[] = [];
+
+  for (const row of parsed.data) {
+    const code = cleanText(String(row[headerMap.code] ?? ''));
+    if (!code) continue;
+    if (seenCodes.has(code)) continue;
+    seenCodes.add(code);
+
+    const name = cleanText(String(row[headerMap.name] ?? '')) || code;
+    const family = cleanText(String(row[headerMap.family] ?? '')) || 'عام';
+    const group = cleanText(String(row[headerMap.group] ?? '')) || 'عام';
+    const rawPrice = cleanText(String(row[headerMap.price] ?? ''));
+    const price = parsePriceValue(rawPrice);
+    const rawImage = cleanText(String(row[headerMap.image] ?? ''));
+    const imageId = extractDriveFileId(rawImage);
+
+    products.push({
+      code,
+      name,
+      family,
+      group,
+      price,
+      imageId,
+    });
+  }
+
+  if (products.length === 0) {
+    throw new Error('لم يتم العثور على أي أصناف صالحة داخل الجدول.');
+  }
+
+  return products;
+}
+
+/** Filters strictly to products that carry a valid Google Drive file ID. */
+export function filterProductsWithValidImage(products: Product[]): Product[] {
+  return products.filter(
+    (p): p is Product & { imageId: string } =>
+      typeof p.imageId === 'string' && /^[a-zA-Z0-9_-]{10,}$/.test(p.imageId)
+  );
+}
+
+/** Splits parsed products into visible (valid Drive image ID) and imageless buckets. */
+export function splitCatalogByImage(products: Product[]): {
+  visible: Product[];
+  withoutImage: Product[];
+} {
+  const visible: Product[] = [];
+  const withoutImage: Product[] = [];
+  for (const p of products) {
+    if (typeof p.imageId === 'string' && /^[a-zA-Z0-9_-]{10,}$/.test(p.imageId)) {
+      visible.push(p);
+    } else {
+      withoutImage.push(p);
+    }
+  }
+  return { visible, withoutImage };
+}
+
