@@ -10,15 +10,14 @@ import {
   LogOut,
   WifiOff,
   Download,
-  Share2,
-  Check,
-  Home,
 } from 'lucide-react';
 import type {
   CatalogResponse,
   NoImageMatch,
+  PdfMode,
   Product,
   PublicConfigResponse,
+  SearchScope,
   SortOption,
 } from './types/catalog.ts';
 import { getDriveThumbnailUrl } from './lib/drive.ts';
@@ -27,15 +26,12 @@ import {
   searchProducts,
   sortProducts,
 } from './lib/search.ts';
-import { formatPriceEgp, normalizeModelKey } from './lib/text.ts';
+import { formatPriceEgp, normalizeModelKey, toLatinDigits } from './lib/text.ts';
 import {
   clearOfflineCatalog,
-  readOfflineCatalog,
-  saveOfflineCatalog,
   useOnlineStatus,
   usePWAInstall,
 } from './lib/offlineCache.ts';
-import { applyTheme, readSavedTheme, type ThemeId } from './lib/themes.ts';
 import { AccessGate } from './components/AccessGate.tsx';
 import { ProductImage } from './components/ProductImage.tsx';
 import { ZoomModal } from './components/ZoomModal.tsx';
@@ -45,13 +41,15 @@ import {
   FilterControls,
   type FacetOption,
 } from './components/FilterSheet.tsx';
+import { PdfChoiceSheet } from './components/PdfChoiceSheet.tsx';
 import { PrintCatalog } from './components/PrintCatalog.tsx';
 import { Pagination } from './components/Pagination.tsx';
-import { ThemePicker } from './components/ThemePicker.tsx';
-import { LandingPage } from './components/LandingPage.tsx';
+import { InstallPage } from './components/InstallPage.tsx';
+import { GroupCircle } from './components/GroupCircle.tsx';
+import { DevImagesPage } from './components/DevImagesPage.tsx';
 
-const PAGE_SIZE = 24; // Multiple of 2, 3, and 4 columns for even rows on phone, tablet & desktop
-const PDF_WARNING_THRESHOLD = 150;
+const PAGE_SIZE = 24;
+const INSTALL_BANNER_DISMISSED_KEY = 'dream_install_banner_dismissed';
 const PDF_PRELOAD_TIMEOUT_MS = 20_000;
 const IMAGE_FAILURE_ALERT_RATIO = 0.2;
 const IMAGE_FAILURE_MIN_ATTEMPTS = 4;
@@ -66,35 +64,37 @@ function readInitialUrlState() {
       ? sortRaw
       : 'default';
 
+  const byRaw = params.get('by') || 'all';
+  const validScope: SearchScope =
+    byRaw === 'name' || byRaw === 'code' ? byRaw : 'all';
+
   const pageRaw = Number.parseInt(params.get('page') || '1', 10);
   const validPage = Number.isFinite(pageRaw) && pageRaw >= 1 ? pageRaw : 1;
 
-  const q = params.get('q') || '';
-  const group = params.get('group') || '';
-  const family = params.get('family') || '';
-  const view = params.get('view') || '';
-
-  // Jump straight to catalog when opening a shared filtered/paged link
-  const startInCatalog =
-    view === 'catalog' || Boolean(q || group || family || validPage > 1 || validSort !== 'default');
-
   return {
-    q,
-    group,
-    family,
+    q: params.get('q') || '',
+    by: validScope,
+    group: params.get('group') || '',
+    family: params.get('family') || '',
+    min: params.get('min') || '',
+    max: params.get('max') || '',
     sort: validSort,
     page: validPage,
-    startInCatalog,
   };
 }
 
-function formatShortArabicDate(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
+function formatArabicDate(date = new Date()): string {
   return new Intl.DateTimeFormat('ar-EG', {
     year: 'numeric',
-    month: 'short',
+    month: 'long',
     day: 'numeric',
+  }).format(date);
+}
+
+function formatArabicMonthYear(date = new Date()): string {
+  return new Intl.DateTimeFormat('ar-EG', {
+    year: 'numeric',
+    month: 'long',
   }).format(date);
 }
 
@@ -105,65 +105,84 @@ function formatIsoDateForFilename(date = new Date()): string {
   return `${y}-${m}-${d}`;
 }
 
+function injectDynamicPageStyle(mode: PdfMode) {
+  const id = 'dynamic-pdf-page-style';
+  let styleEl = document.getElementById(id) as HTMLStyleElement | null;
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = id;
+    document.head.appendChild(styleEl);
+  }
+  styleEl.textContent =
+    mode === 'mobile'
+      ? `@media print { @page { size: 108mm 192mm; margin: 5mm; } }`
+      : `@media print { @page { size: A4 portrait; margin: 10mm 10mm 12mm; } }`;
+}
+
 export default function App() {
   const initialUrl = useMemo(() => readInitialUrlState(), []);
   const isOnline = useOnlineStatus();
-  const { isInstallable, install: installApp } = usePWAInstall();
+  const { isInstallable, isInstalled, install: installApp } = usePWAInstall();
 
-  // Live theme switcher persisted in localStorage
-  const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
-  useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
-
-  // View toggle: Landing Page <-> Paginated Catalog
-  const [view, setView] = useState<'landing' | 'catalog'>(
-    initialUrl.startInCatalog ? 'catalog' : 'landing'
-  );
-  const pendingFocusSearchRef = useRef(false);
+  // Simple SPA route for /install
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+  const [bannerDismissed, setBannerDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(INSTALL_BANNER_DISMISSED_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
 
   // Auth & config bootstrap
   const [config, setConfig] = useState<PublicConfigResponse | null>(null);
   const [configError, setConfigError] = useState<string | null>(null);
 
-  // Server catalog data (STRICTLY image-bearing products returned from server)
+  // Server catalog data (ONLY products with valid Drive file IDs)
   const [rawProducts, setRawProducts] = useState<Product[]>([]);
-  const [lastUpdated, setLastUpdated] = useState<string>('');
   const [isLoadingCatalog, setIsLoadingCatalog] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [usingOfflineCache, setUsingOfflineCache] = useState(false);
+  const [catalogStale, setCatalogStale] = useState(false);
+  const [sheetUnconfigured, setSheetUnconfigured] = useState(false);
 
   // Runtime image health tracking
   const [loadedCodes, setLoadedCodes] = useState<Set<string>>(() => new Set());
   const [failedCodes, setFailedCodes] = useState<Set<string>>(() => new Set());
 
-  // URL-synced filters, search, and page
+  // URL-synced search, scope, price range, filters, and page
   const [query, setQuery] = useState(initialUrl.q);
+  const [searchScope, setSearchScope] = useState<SearchScope>(initialUrl.by);
   const [selectedGroup, setSelectedGroup] = useState(initialUrl.group);
   const [selectedFamily, setSelectedFamily] = useState(initialUrl.family);
+  const [minPriceInput, setMinPriceInput] = useState(initialUrl.min);
+  const [maxPriceInput, setMaxPriceInput] = useState(initialUrl.max);
   const [sortOption, setSortOption] = useState<SortOption>(initialUrl.sort);
   const [currentPage, setCurrentPage] = useState(initialUrl.page);
 
   // Optional single compact exact-match row for imageless product
   const [noImageMatch, setNoImageMatch] = useState<NoImageMatch | null>(null);
 
-  // Modals & PDF state
+  // Details view + phone back-button scroll preservation
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
+  const savedScrollYRef = useRef<number>(0);
+  const pushedDetailsHistoryRef = useRef<boolean>(false);
+
+  // Bottom sheets & PDF state
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
-  const [showLargePdfWarning, setShowLargePdfWarning] = useState(false);
+  const [pdfSheetOpen, setPdfSheetOpen] = useState(false);
+  const [pdfMode, setPdfMode] = useState<PdfMode>('print');
   const [isPreparingPdf, setIsPreparingPdf] = useState(false);
   const [showPrintLayout, setShowPrintLayout] = useState(false);
-  const [copiedLink, setCopiedLink] = useState(false);
   const [pdfProgress, setPdfProgress] = useState<{ loaded: number; total: number }>({
     loaded: 0,
     total: 0,
   });
 
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const gridTopRef = useRef<HTMLDivElement>(null);
+  const gridTopRef = useRef<HTMLElement>(null);
   const originalTitleRef = useRef<string>(document.title);
-  const filtersInitializedRef = useRef(false);
+  const filtersInitRef = useRef(false);
 
+  // Image failure threshold: >20% -> KEEP cards with "الصورة غير متاحة" placeholder + one notice
   const attemptedCount = loadedCodes.size + failedCodes.size;
   const failureRatio = attemptedCount > 0 ? failedCodes.size / attemptedCount : 0;
   const driveSharingWarning =
@@ -188,40 +207,68 @@ export default function App() {
     });
   }, []);
 
+  // Open product details pushing browser history entry so back button closes & preserves scroll
+  const openProductDetails = useCallback((product: Product) => {
+    savedScrollYRef.current = window.scrollY;
+    setSelectedProduct(product);
+    try {
+      window.history.pushState({ detailsCode: product.code }, '');
+      pushedDetailsHistoryRef.current = true;
+    } catch {
+      pushedDetailsHistoryRef.current = false;
+    }
+  }, []);
+
+  const closeProductDetails = useCallback(() => {
+    if (pushedDetailsHistoryRef.current) {
+      pushedDetailsHistoryRef.current = false;
+      window.history.back();
+      return;
+    }
+    setSelectedProduct(null);
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: savedScrollYRef.current, behavior: 'auto' });
+    });
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (selectedProduct) {
+        pushedDetailsHistoryRef.current = false;
+        setSelectedProduct(null);
+        const y = savedScrollYRef.current;
+        requestAnimationFrame(() => {
+          window.scrollTo({ top: y, behavior: 'auto' });
+        });
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [selectedProduct]);
+
   const loadConfig = useCallback(async () => {
     setConfigError(null);
+    clearOfflineCatalog();
     try {
       const res = await fetch('/api/config', { cache: 'no-store' });
       if (!res.ok) throw new Error('تعذر الاتصال بخادم الكتالوج.');
       const data = (await res.json()) as PublicConfigResponse;
       setConfig(data);
     } catch {
-      const cached = readOfflineCatalog();
-      if (cached) {
-        setConfig({
-          companyName: cached.companyName,
-          requiresAccessCode: false,
-          authenticated: true,
-          hasLogo: false,
-        });
-        setRawProducts(cached.products);
-        setLastUpdated(cached.lastUpdated);
-        setUsingOfflineCache(true);
-      } else {
-        setConfigError('تعذر الاتصال بالخادم. تحقق من اتصال الإنترنت وحاول مرة أخرى.');
-      }
+      setConfigError('تعذر الاتصال بالخادم. تحقق من اتصال الإنترنت وحاول مرة أخرى.');
     }
   }, []);
 
-  const loadCatalog = useCallback(async () => {
+  const loadCatalog = useCallback(async (forceRefresh = false) => {
     setIsLoadingCatalog(true);
     setCatalogError(null);
     try {
-      const res = await fetch('/api/catalog', { cache: 'no-store' });
+      const endpoint = forceRefresh ? '/api/catalog?refresh=1' : '/api/catalog';
+      const res = await fetch(endpoint, { cache: 'no-store' });
       if (res.status === 401) {
         clearOfflineCatalog();
         setRawProducts([]);
-        setUsingOfflineCache(false);
+        setCatalogStale(false);
         setConfig((prev) =>
           prev ? { ...prev, requiresAccessCode: true, authenticated: false } : prev
         );
@@ -229,33 +276,38 @@ export default function App() {
       }
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setRawProducts([]);
+        setCatalogStale(false);
         throw new Error(
           body.error || 'تعذر تحميل بيانات الكتالوج حالياً. يرجى المحاولة مرة أخرى.'
         );
       }
       const data = (await res.json()) as CatalogResponse;
+      if (data.unconfigured) {
+        setRawProducts([]);
+        setCatalogStale(false);
+        setSheetUnconfigured(true);
+        setConfig((prev) =>
+          prev ? { ...prev, sheetConfigured: false, companyName: data.companyName } : prev
+        );
+        return;
+      }
+      setSheetUnconfigured(false);
       setRawProducts(data.products);
-      setLastUpdated(data.lastUpdated);
-      setUsingOfflineCache(false);
+      setCatalogStale(Boolean(data.stale));
       setLoadedCodes(new Set());
       setFailedCodes(new Set());
-      saveOfflineCatalog(data);
       setConfig((prev) =>
-        prev ? { ...prev, companyName: data.companyName } : prev
+        prev ? { ...prev, sheetConfigured: true, companyName: data.companyName } : prev
       );
     } catch (err) {
-      const cached = readOfflineCatalog();
-      if (cached && cached.products.length > 0) {
-        setRawProducts((prev) => (prev.length > 0 ? prev : cached.products));
-        setLastUpdated((prev) => prev || cached.lastUpdated);
-        setUsingOfflineCache(true);
-      } else {
-        setCatalogError(
-          err instanceof Error && err.message
-            ? err.message
-            : 'تعذر تحميل بيانات الكتالوج حالياً. يرجى المحاولة مرة أخرى.'
-        );
-      }
+      setRawProducts([]);
+      setCatalogStale(false);
+      setCatalogError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'تعذر تحميل بيانات الكتالوج حالياً. يرجى المحاولة مرة أخرى.'
+      );
     } finally {
       setIsLoadingCatalog(false);
     }
@@ -265,54 +317,122 @@ export default function App() {
     loadConfig();
   }, [loadConfig]);
 
-  // Only fetch catalog data once the user enters the catalog AND passes auth if required
+  useEffect(() => {
+    if (!config || (config.requiresAccessCode && !config.authenticated)) return;
+    if (!config.sheetConfigured) {
+      setSheetUnconfigured(true);
+      setRawProducts([]);
+      return;
+    }
+    setSheetUnconfigured(false);
+    if (rawProducts.length === 0 && !catalogError && !isLoadingCatalog) {
+      loadCatalog(false);
+    }
+  }, [
+    config?.requiresAccessCode,
+    config?.authenticated,
+    config?.sheetConfigured,
+    rawProducts.length,
+    catalogError,
+    isLoadingCatalog,
+    loadCatalog,
+  ]);
+
+  // Auto-sync when returning to the catalog tab (e.g., right after editing Google Sheet)
   useEffect(() => {
     if (
-      view === 'catalog' &&
-      config &&
-      (!config.requiresAccessCode || config.authenticated) &&
-      rawProducts.length === 0
+      !config ||
+      !config.sheetConfigured ||
+      (config.requiresAccessCode && !config.authenticated)
     ) {
-      loadCatalog();
+      return;
     }
-  }, [view, config?.requiresAccessCode, config?.authenticated, rawProducts.length, loadCatalog]);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        loadCatalog(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [config, loadCatalog]);
 
-  // Focus search input when arriving from "ابحث بالاسم أو الكود" on landing page
+  // Keep pathname synced with browser back/forward
   useEffect(() => {
-    if (view === 'catalog' && pendingFocusSearchRef.current) {
-      pendingFocusSearchRef.current = false;
-      window.setTimeout(() => {
-        searchInputRef.current?.focus();
-      }, 120);
+    const syncPath = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', syncPath);
+    return () => window.removeEventListener('popstate', syncPath);
+  }, []);
+
+  const navigateTo = useCallback((nextPath: string, replace = false) => {
+    if (replace) {
+      window.history.replaceState(null, '', nextPath);
+    } else {
+      window.history.pushState(null, '', nextPath);
     }
-  }, [view]);
+    setPathname(nextPath);
+    window.scrollTo({ top: 0 });
+  }, []);
 
-  // Keep view, search, group, family, sort, and page synchronized in URL
+  // If user opens /install while already installed as standalone app, go straight to catalog
   useEffect(() => {
+    if (pathname === '/install' && isInstalled) {
+      navigateTo('/', true);
+    }
+  }, [pathname, isInstalled, navigateTo]);
+
+  const dismissInstallBanner = useCallback(() => {
+    setBannerDismissed(true);
+    try {
+      window.localStorage.setItem(INSTALL_BANNER_DISMISSED_KEY, '1');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  // Keep search, scope, filters, price range, and page synchronized in the URL
+  useEffect(() => {
+    if (pathname === '/install' || selectedProduct) return;
     const params = new URLSearchParams();
-    if (view === 'catalog') {
-      if (query.trim()) params.set('q', query.trim());
-      if (selectedGroup) params.set('group', selectedGroup);
-      if (selectedFamily) params.set('family', selectedFamily);
-      if (sortOption !== 'default') params.set('sort', sortOption);
-      if (currentPage > 1) params.set('page', String(currentPage));
-      if (params.toString() === '') params.set('view', 'catalog');
-    }
+    if (query.trim()) params.set('q', query.trim());
+    if (searchScope !== 'all') params.set('by', searchScope);
+    if (selectedGroup) params.set('group', selectedGroup);
+    if (selectedFamily) params.set('family', selectedFamily);
+    if (minPriceInput.trim()) params.set('min', minPriceInput.trim());
+    if (maxPriceInput.trim()) params.set('max', maxPriceInput.trim());
+    if (sortOption !== 'default') params.set('sort', sortOption);
+    if (currentPage > 1) params.set('page', String(currentPage));
     const qs = params.toString();
     const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
     window.history.replaceState(null, '', nextUrl);
-  }, [view, query, selectedGroup, selectedFamily, sortOption, currentPage]);
+  }, [
+    pathname,
+    query,
+    searchScope,
+    selectedGroup,
+    selectedFamily,
+    minPriceInput,
+    maxPriceInput,
+    sortOption,
+    currentPage,
+    selectedProduct,
+  ]);
 
-  // Reset to page 1 whenever search, group, family, or sort changes (after initial mount)
   useEffect(() => {
-    if (!filtersInitializedRef.current) {
-      filtersInitializedRef.current = true;
+    if (!filtersInitRef.current) {
+      filtersInitRef.current = true;
       return;
     }
     setCurrentPage(1);
-  }, [query, selectedGroup, selectedFamily, sortOption]);
+  }, [
+    query,
+    searchScope,
+    selectedGroup,
+    selectedFamily,
+    minPriceInput,
+    maxPriceInput,
+    sortOption,
+  ]);
 
-  // Restore document.title & hide print-only DOM after print closes
   useEffect(() => {
     const handleAfterPrint = () => {
       document.title = originalTitleRef.current;
@@ -323,6 +443,7 @@ export default function App() {
     return () => window.removeEventListener('afterprint', handleAfterPrint);
   }, []);
 
+  // Hide failed images ONLY while failure rate <= 20%; over 20%, KEEP cards with "الصورة غير متاحة" placeholder
   const visibleProducts = useMemo(() => {
     if (driveSharingWarning || failedCodes.size === 0) {
       return rawProducts;
@@ -335,13 +456,37 @@ export default function App() {
     [visibleProducts]
   );
 
-  const groupOptions = useMemo<FacetOption[]>(() => {
-    const counts = new Map<string, number>();
+  // Groups derived strictly from visible image-bearing products, capturing first image & code per group
+  const groupOptions = useMemo<
+    (FacetOption & { firstImageId: string | null; firstProductCode: string })[]
+  >(() => {
+    const map = new Map<
+      string,
+      { count: number; firstImageId: string | null; firstProductCode: string }
+    >();
     for (const p of visibleProducts) {
       if (!p.group) continue;
-      counts.set(p.group, (counts.get(p.group) ?? 0) + 1);
+      const existing = map.get(p.group);
+      if (existing) {
+        existing.count += 1;
+        if (!existing.firstImageId && p.imageId) {
+          existing.firstImageId = p.imageId;
+          existing.firstProductCode = p.code;
+        }
+      } else {
+        map.set(p.group, {
+          count: 1,
+          firstImageId: p.imageId,
+          firstProductCode: p.code,
+        });
+      }
     }
-    return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
+    return Array.from(map.entries()).map(([name, info]) => ({
+      name,
+      count: info.count,
+      firstImageId: info.firstImageId,
+      firstProductCode: info.firstProductCode,
+    }));
   }, [visibleProducts]);
 
   useEffect(() => {
@@ -380,15 +525,58 @@ export default function App() {
     }
   }, [selectedFamily, familyOptions]);
 
-  // Global smart search across all products + sort
+  // Compute available min/max price bounds in current visible catalog
+  const availablePriceBounds = useMemo(() => {
+    if (visibleProducts.length === 0) return null;
+    let min = Infinity;
+    let max = -Infinity;
+    for (const p of visibleProducts) {
+      if (p.price < min) min = p.price;
+      if (p.price > max) max = p.price;
+    }
+    return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
+  }, [visibleProducts]);
+
+  // Parse smart price range inputs (accept Arabic digits, auto-swap if min > max)
+  const numericPriceFilter = useMemo(() => {
+    const rawMin = toLatinDigits(minPriceInput).replace(/[^\d.]/g, '');
+    const rawMax = toLatinDigits(maxPriceInput).replace(/[^\d.]/g, '');
+    let minVal = rawMin ? Number.parseFloat(rawMin) : null;
+    let maxVal = rawMax ? Number.parseFloat(rawMax) : null;
+    if (minVal !== null && !Number.isFinite(minVal)) minVal = null;
+    if (maxVal !== null && !Number.isFinite(maxVal)) maxVal = null;
+    if (minVal !== null && maxVal !== null && minVal > maxVal) {
+      const tmp = minVal;
+      minVal = maxVal;
+      maxVal = tmp;
+    }
+    return { min: minVal, max: maxVal };
+  }, [minPriceInput, maxPriceInput]);
+
   const { filteredProducts, parsedQuery, usedFuzzy } = useMemo(() => {
     const scopedIndex = searchIndex.filter((entry) => {
       if (selectedGroup && entry.product.group !== selectedGroup) return false;
       if (selectedFamily && entry.product.family !== selectedFamily) return false;
+      if (
+        numericPriceFilter.min !== null &&
+        entry.product.price < numericPriceFilter.min
+      ) {
+        return false;
+      }
+      if (
+        numericPriceFilter.max !== null &&
+        entry.product.price > numericPriceFilter.max
+      ) {
+        return false;
+      }
       return true;
     });
 
-    const { items, parsed, usedFuzzy: fuzzy } = searchProducts(scopedIndex, query);
+    const { items, parsed, usedFuzzy: fuzzy } = searchProducts(
+      scopedIndex,
+      query,
+      searchScope
+    );
     const sorted = sortProducts(items, sortOption);
 
     return {
@@ -396,9 +584,17 @@ export default function App() {
       parsedQuery: parsed,
       usedFuzzy: fuzzy,
     };
-  }, [searchIndex, selectedGroup, selectedFamily, query, sortOption]);
+  }, [
+    searchIndex,
+    selectedGroup,
+    selectedFamily,
+    numericPriceFilter,
+    query,
+    searchScope,
+    sortOption,
+  ]);
 
-  // True numbered pagination
+  // Numbered pagination (24 cards per page; PDF always exports ALL filteredProducts)
   const totalPages = Math.max(1, Math.ceil(filteredProducts.length / PAGE_SIZE));
   const safePage = Math.min(Math.max(1, currentPage), totalPages);
 
@@ -419,9 +615,12 @@ export default function App() {
     gridTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  // Optional exact code/model lookup for products without an image
+  // Exact code/model lookup for products without an image (one compact row, never in PDF)
   useEffect(() => {
-    if (view !== 'catalog') return;
+    if (!config?.sheetConfigured) {
+      setNoImageMatch(null);
+      return;
+    }
     const trimmed = query.trim();
     const key = normalizeModelKey(trimmed);
     if (!trimmed || key.length < 2 || !/\d/.test(key)) {
@@ -450,7 +649,7 @@ export default function App() {
         const data = (await res.json()) as { match: NoImageMatch | null };
         setNoImageMatch(data.match);
       } catch {
-        // Ignore aborted or offline lookup
+        // Ignore aborted/offline lookup
       }
     }, 220);
 
@@ -458,28 +657,27 @@ export default function App() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [view, query, rawProducts]);
+  }, [query, rawProducts, config?.sheetConfigured]);
 
-  const hasFilters = Boolean(query.trim() || selectedGroup || selectedFamily);
+  const hasPriceFilter =
+    numericPriceFilter.min !== null || numericPriceFilter.max !== null;
+  const hasFilters = Boolean(
+    query.trim() || selectedGroup || selectedFamily || hasPriceFilter
+  );
   const activeFilterCount =
-    (selectedFamily ? 1 : 0) + (sortOption !== 'default' ? 1 : 0);
+    (selectedFamily ? 1 : 0) +
+    (hasPriceFilter ? 1 : 0) +
+    (sortOption !== 'default' ? 1 : 0);
 
   const clearFilters = () => {
     setQuery('');
+    setSearchScope('all');
     setSelectedGroup('');
     setSelectedFamily('');
+    setMinPriceInput('');
+    setMaxPriceInput('');
     setSortOption('default');
     setCurrentPage(1);
-  };
-
-  const handleCopyShareLink = async () => {
-    try {
-      await navigator.clipboard.writeText(window.location.href);
-      setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 1800);
-    } catch {
-      // Ignore clipboard failures
-    }
   };
 
   const handleLogout = async () => {
@@ -491,110 +689,121 @@ export default function App() {
       });
     } finally {
       setRawProducts([]);
-      setUsingOfflineCache(false);
+      setCatalogStale(false);
+      setCatalogError(null);
       setConfig((prev) =>
         prev ? { ...prev, authenticated: false } : prev
       );
     }
   };
 
-  const handleEnterCatalog = (options?: { focusSearch?: boolean }) => {
-    if (options?.focusSearch) {
-      pendingFocusSearchRef.current = true;
-    }
-    setView('catalog');
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  };
+  // Start dual-mode PDF generation ("mobile" 108x192mm 2x3 OR "print" A4 3x4)
+  const startPdfExport = useCallback(
+    async (chosenMode: PdfMode) => {
+      setPdfSheetOpen(false);
+      setPdfMode(chosenMode);
+      injectDynamicPageStyle(chosenMode);
 
-  // PDF Export always includes EVERY matching product across all pages
-  const startPdfExport = useCallback(async () => {
-    setShowLargePdfWarning(false);
+      const exportList = filteredProducts;
+      if (exportList.length === 0) return;
 
-    const exportList = filteredProducts;
-    if (exportList.length === 0) return;
+      const uniqueUrls = Array.from(
+        new Set(
+          exportList
+            .map((p) => getDriveThumbnailUrl(p.imageId, 800))
+            .filter((u): u is string => Boolean(u))
+        )
+      );
 
-    const uniqueUrls = Array.from(
-      new Set(
-        exportList
-          .map((p) => getDriveThumbnailUrl(p.imageId, 400))
-          .filter((u): u is string => Boolean(u))
-      )
-    );
+      setIsPreparingPdf(true);
+      setShowPrintLayout(true);
+      setPdfProgress({ loaded: 0, total: uniqueUrls.length });
 
-    setIsPreparingPdf(true);
-    setShowPrintLayout(true);
-    setPdfProgress({ loaded: 0, total: uniqueUrls.length });
+      await new Promise<void>((resolve) => {
+        if (uniqueUrls.length === 0) {
+          resolve();
+          return;
+        }
+        let finished = false;
+        let loadedCount = 0;
 
-    await new Promise<void>((resolve) => {
-      if (uniqueUrls.length === 0) {
-        resolve();
-        return;
-      }
-      let finished = false;
-      let loadedCount = 0;
-
-      const done = () => {
-        if (finished) return;
-        finished = true;
-        window.clearTimeout(timeoutId);
-        resolve();
-      };
-
-      const timeoutId = window.setTimeout(done, PDF_PRELOAD_TIMEOUT_MS);
-
-      for (const url of uniqueUrls) {
-        const img = new Image();
-        img.referrerPolicy = 'no-referrer';
-        const onComplete = () => {
-          loadedCount += 1;
-          if (!finished) {
-            setPdfProgress({ loaded: loadedCount, total: uniqueUrls.length });
-          }
-          if (loadedCount >= uniqueUrls.length) done();
+        const done = () => {
+          if (finished) return;
+          finished = true;
+          window.clearTimeout(timeoutId);
+          resolve();
         };
-        img.onload = onComplete;
-        img.onerror = onComplete;
-        img.src = url;
-      }
-    });
 
-    const companyName = config?.companyName || 'كتالوج المنتجات';
-    const datePart = formatIsoDateForFilename();
-    originalTitleRef.current = document.title;
-    document.title = [companyName, selectedGroup, datePart]
-      .filter(Boolean)
-      .join(' - ');
+        const timeoutId = window.setTimeout(done, PDF_PRELOAD_TIMEOUT_MS);
 
-    requestAnimationFrame(() => {
-      window.setTimeout(() => {
-        window.print();
+        for (const url of uniqueUrls) {
+          const img = new Image();
+          img.referrerPolicy = 'no-referrer';
+          const onComplete = () => {
+            loadedCount += 1;
+            if (!finished) {
+              setPdfProgress({ loaded: loadedCount, total: uniqueUrls.length });
+            }
+            if (loadedCount >= uniqueUrls.length) done();
+          };
+          img.onload = onComplete;
+          img.onerror = onComplete;
+          img.src = url;
+        }
+      });
+
+      const companyName = config?.companyName || 'كتالوج المنتجات';
+      const datePart = formatIsoDateForFilename();
+      originalTitleRef.current = document.title;
+      document.title = [companyName, selectedGroup, datePart]
+        .filter(Boolean)
+        .join(' - ');
+
+      requestAnimationFrame(() => {
         window.setTimeout(() => {
-          document.title = originalTitleRef.current;
-          setIsPreparingPdf(false);
-        }, 600);
-      }, 150);
-    });
-  }, [filteredProducts, config?.companyName, selectedGroup]);
+          window.print();
+          window.setTimeout(() => {
+            document.title = originalTitleRef.current;
+            setIsPreparingPdf(false);
+          }, 700);
+        }, 160);
+      });
+    },
+    [filteredProducts, config?.companyName, selectedGroup]
+  );
 
-  const handlePdfClick = () => {
-    if (filteredProducts.length === 0 || isPreparingPdf) return;
-    if (filteredProducts.length > PDF_WARNING_THRESHOLD) {
-      setShowLargePdfWarning(true);
-      return;
-    }
-    startPdfExport();
-  };
+  // Dev-only image crop audit page (blocked in production)
+  if (import.meta.env.DEV && pathname === '/dev/images') {
+    return <DevImagesPage onBack={() => navigateTo('/', true)} />;
+  }
 
-  if (configError) {
+  // Dedicated /install page (accessible without login or live API, shows zero product data)
+  if (pathname === '/install' && !isInstalled) {
     return (
-      <div className="min-h-screen bg-[var(--bg)] flex items-center justify-center p-5">
+      <InstallPage
+        isInstallable={isInstallable}
+        onInstall={installApp}
+        onOpenCatalog={() => navigateTo('/', true)}
+      />
+    );
+  }
+
+  // Bootstrap error
+  if (configError && !config) {
+    return (
+      <div className="min-h-[100dvh] bg-[var(--bg)] flex items-center justify-center p-5">
         <div className="w-full max-w-[420px] bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-7 text-center">
           <AlertCircle className="w-8 h-8 text-[#842D1B] mx-auto mb-3" strokeWidth={1.6} />
-          <p className="text-[15px] text-[var(--text)] font-medium mb-5">{configError}</p>
+          <h1 className="text-[19px] font-bold text-[var(--text)] mb-2">
+            تعذر الاتصال
+          </h1>
+          <p className="text-[15px] text-[var(--muted)] leading-relaxed mb-5">
+            {configError}
+          </p>
           <button
             type="button"
             onClick={loadConfig}
-            className="min-h-[44px] px-5 rounded-[10px] bg-[var(--accent)] text-white text-[15px] font-medium inline-flex items-center gap-2 cursor-pointer"
+            className="min-h-[44px] px-5 rounded-[12px] bg-[var(--accent)] text-white text-[15px] font-bold inline-flex items-center gap-2 cursor-pointer"
           >
             <RotateCw className="w-4 h-4" />
             <span>إعادة المحاولة</span>
@@ -606,7 +815,7 @@ export default function App() {
 
   if (!config) {
     return (
-      <div className="min-h-screen bg-[var(--bg)] flex items-center justify-center p-5">
+      <div className="min-h-[100dvh] bg-[var(--bg)] flex items-center justify-center p-5">
         <div className="flex items-center gap-3 text-[15px] text-[var(--muted)]">
           <Loader2 className="w-5 h-5 animate-spin text-[var(--accent)]" />
           <span>جاري تجهيز الكتالوج...</span>
@@ -615,20 +824,6 @@ export default function App() {
     );
   }
 
-  // Animated Sales Rep Landing Page
-  if (view === 'landing') {
-    return (
-      <LandingPage
-        companyName={config.companyName}
-        hasLogo={config.hasLogo}
-        theme={theme}
-        onChangeTheme={setTheme}
-        onEnterCatalog={handleEnterCatalog}
-      />
-    );
-  }
-
-  // ACCESS_CODE gate protects catalog data on the server
   if (config.requiresAccessCode && !config.authenticated) {
     return (
       <AccessGate
@@ -641,229 +836,211 @@ export default function App() {
     );
   }
 
-  const companyName = config.companyName;
+  const companyName = 'كتالوج دريم';
 
   return (
-    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)] flex flex-col">
-      {/* Compact Header (hidden on print) */}
-      <header className="no-print bg-[var(--surface)] border-b border-[var(--border)]">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 sm:py-3.5 flex items-center justify-between gap-2.5 sm:gap-3">
-          <div className="min-w-0 flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => {
-                setView('landing');
-                window.scrollTo({ top: 0, behavior: 'auto' });
-              }}
-              title="الصفحة الرئيسية"
-              aria-label="الصفحة الرئيسية"
-              className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--bg)] transition-colors shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
-            >
-              <Home className="w-[18px] h-[18px]" strokeWidth={1.7} />
-            </button>
-
-            <div className="min-w-0 flex flex-col justify-center">
-              {config.hasLogo ? (
+    <div className="min-h-[100dvh] bg-[var(--bg)] text-[var(--text)] flex flex-col overflow-x-clip">
+      {/* Solid #1F4D3F Header block with 22px bottom corners */}
+      <header
+        className="no-print bg-[var(--accent)] text-white rounded-b-[22px]"
+        style={{ paddingTop: 'env(safe-area-inset-top)' }}
+      >
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3.5 pb-4 space-y-3">
+          {/* Top row: Icon mark + Brand Title + Outlined PDF button */}
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-[42px] h-[42px] rounded-[11px] overflow-hidden border border-white/25 bg-[var(--accent)] shrink-0">
                 <img
-                  src="/logo.svg"
-                  alt={companyName}
-                  className="h-7 sm:h-9 w-auto object-contain object-right"
+                  src="/icon.svg"
+                  alt="كتالوج دريم"
+                  className="w-full h-full object-cover"
                 />
-              ) : (
-                <h1 className="text-[15px] sm:text-[18px] font-bold text-[var(--text)] truncate leading-tight">
-                  {companyName}
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-[20px] sm:text-[22px] font-bold text-white leading-tight truncate">
+                  كتالوج دريم
                 </h1>
-              )}
-              {lastUpdated && (
-                <p className="text-[12px] text-[var(--muted)] mt-0.5 truncate tabular-nums">
-                  آخر تحديث: {formatShortArabicDate(lastUpdated)}
+                <p className="text-[13px] text-white/80 mt-0.5 truncate">
+                  أدوات المطبخ والتقديم
                 </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setPdfSheetOpen(true)}
+                disabled={filteredProducts.length === 0 || isPreparingPdf || isLoadingCatalog}
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 sm:px-4 rounded-[12px] border border-white/60 bg-transparent text-white text-[14px] sm:text-[15px] font-bold hover:bg-white/10 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>تحميل PDF</span>
+              </button>
+
+              {config.requiresAccessCode && (
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  title="تسجيل الخروج"
+                  aria-label="تسجيل الخروج"
+                  className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-[12px] border border-white/30 text-white/90 hover:bg-white/10 cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
               )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <ThemePicker theme={theme} onChange={setTheme} variant="popover" />
-
-            {isInstallable && (
-              <button
-                type="button"
-                onClick={installApp}
-                title="تثبيت التطبيق"
-                aria-label="تثبيت التطبيق"
-                className="hidden sm:inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[14px] font-medium hover:bg-[var(--bg)] transition-colors cursor-pointer"
-              >
-                <Download className="w-4 h-4" />
-                <span>تثبيت</span>
-              </button>
-            )}
+          {/* White Search Bar */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search
+                className="w-[18px] h-[18px] text-[var(--muted)] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                strokeWidth={1.75}
+              />
+              <input
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="ابحث بالاسم أو الكود"
+                aria-label="البحث الذكي بالاسم أو الكود"
+                className="w-full h-[50px] pr-11 pl-11 rounded-[12px] bg-white border border-transparent text-[16px] text-[var(--text)] placeholder:text-[var(--muted)] focus:outline-none focus:ring-2 focus:ring-white/60 transition-colors"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="مسح البحث"
+                  className="w-11 h-11 rounded-[10px] flex items-center justify-center text-[var(--muted)] hover:text-[var(--text)] absolute left-1 top-1/2 -translate-y-1/2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
 
             <button
               type="button"
-              onClick={handlePdfClick}
-              disabled={filteredProducts.length === 0 || isPreparingPdf || isLoadingCatalog}
-              className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3 sm:px-4 rounded-[10px] bg-[var(--accent)] text-white text-[14px] sm:text-[15px] font-medium hover:opacity-95 disabled:opacity-45 disabled:cursor-not-allowed transition-opacity whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 cursor-pointer"
+              onClick={() => setFilterSheetOpen(true)}
+              aria-label="السعر والعائلات والترتيب"
+              className={`lg:hidden inline-flex items-center justify-center gap-1 min-w-[50px] h-[50px] px-3 rounded-[12px] border text-[14px] font-medium shrink-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer ${
+                activeFilterCount > 0
+                  ? 'bg-white border-white text-[var(--accent)] font-bold'
+                  : 'bg-white/10 border-white/35 text-white hover:bg-white/20'
+              }`}
             >
-              <FileDown className="w-4 h-4" />
-              <span className="hidden sm:inline">تحميل PDF</span>
-              <span className="sm:hidden">PDF</span>
+              <SlidersHorizontal className="w-5 h-5" />
+              {activeFilterCount > 0 && (
+                <span className="text-[12px] font-bold tabular-nums">{activeFilterCount}</span>
+              )}
             </button>
-
-            {config.requiresAccessCode && (
-              <button
-                type="button"
-                onClick={handleLogout}
-                title="تسجيل الخروج"
-                aria-label="تسجيل الخروج"
-                className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-[10px] border border-[var(--border)] text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--bg)] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            )}
           </div>
         </div>
       </header>
 
-      {/* Sticky Smart Search Bar */}
-      <div className="no-print sticky top-0 z-30 bg-[var(--bg)]/95 backdrop-blur-sm border-b border-[var(--border)]">
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 flex items-center gap-2">
-          <div className="relative flex-1 min-w-0">
-            <Search
-              className="w-[18px] h-[18px] text-[var(--muted)] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              strokeWidth={1.7}
-            />
-            <input
-              ref={searchInputRef}
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="ابحث بالاسم أو الكود أو الموديل أو السعر (100-200)"
-              aria-label="البحث الذكي بالاسم أو الكود"
-              className="w-full min-h-[44px] pr-11 pl-11 rounded-[10px] bg-[var(--surface)] border border-[var(--border)] text-[15px] text-[var(--text)] placeholder:text-[var(--muted)] focus:outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20 transition-colors"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                aria-label="مسح البحث"
-                className="w-10 h-10 rounded-[8px] flex items-center justify-center text-[var(--muted)] hover:text-[var(--text)] absolute left-1 top-1/2 -translate-y-1/2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setFilterSheetOpen(true)}
-            aria-label="التصفية والترتيب"
-            className={`lg:hidden inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 rounded-[10px] border text-[14px] font-medium shrink-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
-              activeFilterCount > 0
-                ? 'bg-[var(--accent)] border-[var(--accent)] text-white'
-                : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)]'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-            <span className="hidden sm:inline">التصفية</span>
-            {activeFilterCount > 0 && (
-              <span className="tabular-nums text-[12px]">({activeFilterCount})</span>
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Horizontal Scrolling Group Chips */}
+      {/* Horizontal row of 62px white circles showing the first product image of each group */}
       {groupOptions.length > 0 && (
-        <nav
-          aria-label="المجموعات"
-          className="no-print border-b border-[var(--border)] bg-[var(--bg)]"
-        >
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2.5 flex items-center gap-2 overflow-x-auto no-scrollbar">
-            <button
-              type="button"
+        <div className="no-print bg-[var(--bg)] border-b border-[var(--border)]">
+          <nav
+            aria-label="المجموعات"
+            className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3.5 pb-3 flex items-start gap-3 overflow-x-auto no-scrollbar"
+          >
+            <GroupCircle
+              label="الكل"
+              isAll
+              active={selectedGroup === ''}
               onClick={() => {
                 setSelectedGroup('');
                 setSelectedFamily('');
               }}
-              className={`min-h-[44px] px-4 rounded-full text-[14px] whitespace-nowrap shrink-0 inline-flex items-center gap-2 transition-colors border focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
-                selectedGroup === ''
-                  ? 'bg-[var(--accent)] border-[var(--accent)] text-white font-medium'
-                  : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:border-[#CBC4B8]'
-              }`}
-            >
-              <span>الكل</span>
-              <span
-                className={`text-[13px] tabular-nums ${
-                  selectedGroup === '' ? 'text-white/85' : 'text-[var(--muted)]'
-                }`}
-              >
-                {visibleProducts.length}
-              </span>
-            </button>
+            />
 
-            {groupOptions.map((grp) => {
-              const active = selectedGroup === grp.name;
-              return (
-                <button
-                  key={grp.name}
-                  type="button"
-                  onClick={() => {
-                    setSelectedGroup(grp.name);
-                    setSelectedFamily('');
-                  }}
-                  className={`min-h-[44px] px-4 rounded-full text-[14px] whitespace-nowrap shrink-0 inline-flex items-center gap-2 transition-colors border focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
-                    active
-                      ? 'bg-[var(--accent)] border-[var(--accent)] text-white font-medium'
-                      : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:border-[#CBC4B8]'
-                  }`}
-                >
-                  <span>{grp.name}</span>
-                  <span
-                    className={`text-[13px] tabular-nums ${
-                      active ? 'text-white/85' : 'text-[var(--muted)]'
-                    }`}
-                  >
-                    {grp.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </nav>
+            {groupOptions.map((grp) => (
+              <GroupCircle
+                key={grp.name}
+                label={grp.name}
+                imageId={grp.firstImageId}
+                productCode={grp.firstProductCode}
+                active={selectedGroup === grp.name}
+                onClick={() => {
+                  setSelectedGroup(grp.name);
+                  setSelectedFamily('');
+                }}
+              />
+            ))}
+          </nav>
+        </div>
       )}
 
-      {/* Main Content Area */}
+      {/* Main Content */}
       <main
         ref={gridTopRef}
-        className="no-print flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 sm:py-6 scroll-mt-[72px]"
+        className="no-print flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-4 sm:py-6 scroll-mt-4"
+        style={{ paddingBottom: 'max(24px, env(safe-area-inset-bottom))' }}
       >
-        {(!isOnline || usingOfflineCache) && rawProducts.length > 0 && (
+        {/* Small dismissible install banner (remembered in localStorage) */}
+        {!isInstalled && !bannerDismissed && (
+          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[12px] bg-[var(--surface)] border border-[var(--border)]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src="/icon.svg"
+                alt="مندوب دريم"
+                className="w-8 h-8 rounded-[8px] shrink-0"
+              />
+              <span className="text-[14px] text-[var(--text)] truncate">
+                ثبّت «مندوب دريم» على شاشة موبايلك
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigateTo('/install')}
+                className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-[9px] bg-[var(--accent)] text-white text-[13px] font-bold hover:opacity-95 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>تثبيت</span>
+              </button>
+              <button
+                type="button"
+                onClick={dismissInstallBanner}
+                aria-label="إخفاء رسالة التثبيت"
+                className="w-9 h-9 rounded-[8px] flex items-center justify-center text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--bg)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+        {(!isOnline || catalogStale) && rawProducts.length > 0 && (
           <div className="mb-4 flex items-center justify-between gap-3 px-4 py-3 rounded-[12px] bg-[var(--surface)] border border-[var(--border)] text-[14px] text-[var(--text)]">
             <div className="flex items-center gap-2">
               <WifiOff className="w-4 h-4 text-[var(--muted)] shrink-0" />
-              <span>وضع عدم الاتصال — يتم عرض آخر نسخة محفوظة من الكتالوج.</span>
+              <span>
+                {!isOnline
+                  ? 'لا يوجد اتصال بالإنترنت حالياً — يرجى الاتصال لجلب أحدث الأسعار.'
+                  : 'تعذر جلب التحديث الأخير من Google Sheet مؤقتاً — يتم عرض آخر نسخة محمّلة.'}
+              </span>
             </div>
             {isOnline && (
               <button
                 type="button"
-                onClick={loadCatalog}
+                onClick={() => loadCatalog(true)}
                 className="text-[14px] font-medium text-[var(--text)] underline shrink-0 cursor-pointer"
               >
-                تحديث
+                تحديث الآن
               </button>
             )}
           </div>
         )}
 
         {driveSharingWarning && (
-          <div className="mb-4 px-4 py-3 rounded-[12px] bg-[#FAF1EE] border border-[#E6CFC7] text-[14px] text-[#842D1B] leading-relaxed">
-            تعذر تحميل عدد كبير من صور Google Drive، وقد لا تكون الصور مشاركة للعامة حاليًا. تم إيقاف إخفاء البطاقات مؤقتًا — يُرجى التأكد من مشاركة مجلد الصور بصلاحية العرض للجميع.
+          <div className="mb-4 px-4 py-3 rounded-[12px] bg-[#FCF4EE] border border-[#EBD4C4] text-[14px] text-[#7A3A1E] leading-relaxed">
+            قد لا يكون مجلد صور Google Drive مشاركاً للعامة حاليًا. يُرجى التأكد من مشاركة المجلد بصلاحية العرض للجميع لتظهر الصور.
           </div>
         )}
 
         <div className="flex items-start gap-7">
-          {/* Desktop Side Column */}
-          <aside className="hidden lg:block w-[236px] shrink-0 sticky top-[76px] max-h-[calc(100vh-96px)] overflow-y-auto bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-4">
+          {/* Desktop side column: Smart Price + Family filter + Sort */}
+          <aside className="hidden lg:block w-[248px] shrink-0 sticky top-5 max-h-[calc(100dvh-40px)] overflow-y-auto bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-4">
             <FilterControls
               familyOptions={familyOptions}
               totalInScope={totalInSelectedGroup}
@@ -871,13 +1048,22 @@ export default function App() {
               onSelectFamily={setSelectedFamily}
               sortOption={sortOption}
               onSelectSort={setSortOption}
+              minPriceInput={minPriceInput}
+              maxPriceInput={maxPriceInput}
+              onChangeMinPrice={setMinPriceInput}
+              onChangeMaxPrice={setMaxPriceInput}
+              onApplyPricePreset={(min, max) => {
+                setMinPriceInput(min);
+                setMaxPriceInput(max);
+              }}
+              availablePriceBounds={availablePriceBounds}
             />
           </aside>
 
-          {/* Products Column */}
+          {/* Grid column */}
           <section className="flex-1 min-w-0">
-            {/* Compact Status Bar */}
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-4 text-[14px] text-[var(--muted)]">
+            {/* Result Count + Active Price Indicator */}
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-[13px] text-[var(--muted)]">
               <div className="flex flex-wrap items-center gap-2 tabular-nums">
                 <span>
                   <strong className="font-bold text-[var(--text)]">
@@ -894,7 +1080,31 @@ export default function App() {
                     </span>
                   </>
                 )}
-                {parsedQuery.priceLabel && (
+                {hasPriceFilter && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMinPriceInput('');
+                        setMaxPriceInput('');
+                      }}
+                      className="inline-flex items-center gap-1 text-[var(--text)] font-medium hover:opacity-75 cursor-pointer"
+                    >
+                      <span>
+                        السعر:{' '}
+                        {numericPriceFilter.min !== null && numericPriceFilter.max !== null
+                          ? `${numericPriceFilter.min} – ${numericPriceFilter.max}`
+                          : numericPriceFilter.min !== null
+                          ? `من ${numericPriceFilter.min}`
+                          : `حتى ${numericPriceFilter.max}`}{' '}
+                        ج.م
+                      </span>
+                      <X className="w-3 h-3" />
+                    </button>
+                  </>
+                )}
+                {parsedQuery.priceLabel && !hasPriceFilter && (
                   <>
                     <span aria-hidden="true">·</span>
                     <span className="text-[var(--text)] font-medium">
@@ -905,7 +1115,7 @@ export default function App() {
                 {usedFuzzy && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>نتائج قريبة من بحثك</span>
+                    <span>نتائج قريبة</span>
                   </>
                 )}
                 {hasFilters && (
@@ -914,7 +1124,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={clearFilters}
-                      className="text-[var(--text)] underline hover:opacity-75 cursor-pointer"
+                      className="text-[var(--text)] underline cursor-pointer"
                     >
                       مسح الفلاتر
                     </button>
@@ -922,80 +1132,91 @@ export default function App() {
                 )}
               </div>
 
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={handleCopyShareLink}
-                  className="inline-flex items-center gap-1.5 min-h-[36px] px-2 text-[14px] text-[var(--muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
-                >
-                  {copiedLink ? (
-                    <>
-                      <Check className="w-4 h-4 text-[var(--accent)]" />
-                      <span className="text-[var(--text)] font-medium">تم النسخ</span>
-                    </>
-                  ) : (
-                    <>
-                      <Share2 className="w-4 h-4" />
-                      <span className="hidden sm:inline">مشاركة الرابط</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={loadCatalog}
-                  disabled={isLoadingCatalog}
-                  className="inline-flex items-center gap-1.5 min-h-[36px] px-2 text-[14px] text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-45 transition-colors cursor-pointer"
-                >
-                  <RotateCw
-                    className={`w-4 h-4 ${isLoadingCatalog ? 'animate-spin' : ''}`}
-                  />
-                  <span className="hidden sm:inline">تحديث</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => loadCatalog(true)}
+                disabled={isLoadingCatalog}
+                className="inline-flex items-center gap-1 min-h-[36px] px-2 text-[13px] text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-45 cursor-pointer"
+              >
+                <RotateCw
+                  className={`w-3.5 h-3.5 ${isLoadingCatalog ? 'animate-spin' : ''}`}
+                />
+                <span>تحديث الآن</span>
+              </button>
             </div>
 
-            {/* Optional exact-match imageless product row (never in PDF) */}
+            {/* Single compact text row when exact code/model matches an imageless product (never in PDF) */}
             {noImageMatch && (
-              <div className="mb-4 px-4 py-3 rounded-[12px] bg-[var(--surface)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[14px]">
+              <div className="mb-3 px-4 py-3 rounded-[12px] bg-[var(--surface)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[14px]">
                 <div className="min-w-0">
                   <div className="font-medium text-[var(--text)]">
-                    <BdiText text={noImageMatch.name} />
+                    <BdiText text={noImageMatch.displayName || noImageMatch.name} />
                   </div>
-                  <div className="text-[13px] text-[var(--muted)] flex items-center gap-2 mt-0.5">
-                    <span className="tabular-nums">
-                      <bdi dir="ltr">{noImageMatch.code}</bdi>
-                    </span>
+                  <div className="text-[12px] text-[var(--muted)] flex flex-wrap items-center gap-1.5 mt-0.5 tabular-nums">
+                    <bdi dir="ltr">{noImageMatch.code}</bdi>
+                    {noImageMatch.model && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <bdi dir="ltr">{noImageMatch.model}</bdi>
+                      </>
+                    )}
                     <span aria-hidden="true">·</span>
                     <span>الصورة غير متاحة حاليًا</span>
                   </div>
                 </div>
-                <span className="font-bold text-[var(--accent)] text-[16px] tabular-nums shrink-0">
-                  {formatPriceEgp(noImageMatch.price)}
+                <span className="font-bold text-[var(--accent)] text-[17px] tabular-nums shrink-0">
+                  <bdi dir="ltr">
+                    {formatPriceEgp(noImageMatch.price).replace(' ج.م', '')}
+                  </bdi>{' '}
+                  <span className="text-[12px] font-medium">ج.م</span>
                 </span>
               </div>
             )}
 
-            {/* Loading Skeleton */}
+            {/* Loading Skeletons */}
             {isLoadingCatalog && rawProducts.length === 0 ? (
-              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3 sm:gap-4">
-                {Array.from({ length: 12 }).map((_, i) => (
+              <div className="grid grid-cols-2 md:grid-cols-3 min-[1200px]:grid-cols-4 gap-3">
+                {Array.from({ length: 8 }).map((_, i) => (
                   <div
                     key={i}
                     className="bg-[var(--surface)] border border-[var(--border)] rounded-[12px] overflow-hidden"
                   >
-                    <div className="aspect-square bg-[#EFEDE8] animate-pulse" />
-                    <div className="p-3 sm:p-3.5 space-y-2.5">
-                      <div className="h-4 w-full bg-[#EFEDE8] rounded animate-pulse" />
-                      <div className="h-4 w-3/4 bg-[#EFEDE8] rounded animate-pulse" />
-                      <div className="h-3 w-16 bg-[#EFEDE8] rounded animate-pulse" />
-                      <div className="h-5 w-20 bg-[#E6E3DC] rounded animate-pulse" />
+                    <div className="w-full aspect-[87/74.5] bg-[#F2EEE7] animate-pulse" />
+                    <div className="p-3 space-y-2">
+                      <div className="h-4 w-full bg-[#F2EEE7] rounded animate-pulse" />
+                      <div className="h-4 w-2/3 bg-[#F2EEE7] rounded animate-pulse" />
+                      <div className="h-3 w-20 bg-[#F2EEE7] rounded animate-pulse" />
+                      <div className="h-5 w-16 bg-[#EAE4DA] rounded animate-pulse" />
                     </div>
                   </div>
                 ))}
               </div>
+            ) : sheetUnconfigured && rawProducts.length === 0 ? (
+              /* Calm waiting-for-connection state (no errors logged, no old fallback data shown) */
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[16px] p-8 sm:p-12 text-center max-w-[500px] mx-auto my-6">
+                <div className="w-12 h-12 rounded-[12px] bg-[var(--bg)] border border-[var(--border)] flex items-center justify-center mx-auto mb-4">
+                  <RotateCw className="w-5 h-5 text-[var(--accent)]" strokeWidth={1.7} />
+                </div>
+                <h2 className="text-[19px] font-bold text-[var(--text)] mb-2">
+                  في انتظار ربط Google Sheet
+                </h2>
+                <p className="text-[15px] text-[var(--muted)] leading-relaxed mb-6">
+                  أضف <bdi dir="ltr" className="font-medium text-[var(--text)]">SHEET_ID</bdi> (و{' '}
+                  <bdi dir="ltr" className="font-medium text-[var(--text)]">SHEET_GID</bdi> اختيارياً) في
+                  متغيرات البيئة، وتأكد أن الشيت متاح للعرض، ثم اضغط للتحقق لتظهر بياناتك مباشرة بدون أي بيانات قديمة.
+                </p>
+                <button
+                  type="button"
+                  onClick={loadConfig}
+                  className="min-h-[44px] px-6 rounded-[12px] bg-[var(--accent)] text-white text-[15px] font-bold inline-flex items-center gap-2 hover:opacity-95 cursor-pointer"
+                >
+                  <RotateCw className="w-4 h-4" />
+                  <span>تحقق من الربط الآن</span>
+                </button>
+              </div>
             ) : catalogError && rawProducts.length === 0 ? (
-              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-8 sm:p-12 text-center max-w-[520px] mx-auto my-8">
+              /* Arabic error with retry */
+              <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-8 sm:p-12 text-center max-w-[480px] mx-auto my-8">
                 <AlertCircle className="w-8 h-8 text-[#842D1B] mx-auto mb-3" strokeWidth={1.6} />
                 <h2 className="text-[18px] font-bold text-[var(--text)] mb-2">
                   تعذر تحميل الكتالوج
@@ -1005,26 +1226,27 @@ export default function App() {
                 </p>
                 <button
                   type="button"
-                  onClick={loadCatalog}
-                  className="min-h-[44px] px-6 rounded-[10px] bg-[var(--accent)] text-white text-[15px] font-medium inline-flex items-center gap-2 cursor-pointer"
+                  onClick={() => loadCatalog(true)}
+                  className="min-h-[44px] px-6 rounded-[12px] bg-[var(--accent)] text-white text-[15px] font-bold inline-flex items-center gap-2 cursor-pointer"
                 >
                   <RotateCw className="w-4 h-4" />
                   <span>إعادة المحاولة</span>
                 </button>
               </div>
             ) : filteredProducts.length === 0 ? (
+              /* Empty state exact copy */
               <div className="bg-[var(--surface)] border border-[var(--border)] rounded-[12px] px-6 py-16 text-center">
                 <h2 className="text-[18px] font-bold text-[var(--text)] mb-2">
-                  لم نعثر على أصناف مطابقة
+                  مفيش صنف بالمواصفات دي
                 </h2>
-                <p className="text-[15px] text-[var(--muted)] mb-6 max-w-[400px] mx-auto">
-                  جرّب البحث باسم آخر أو رقم الموديل أو مدى سعر مثل 100-200.
+                <p className="text-[15px] text-[var(--muted)] mb-6 max-w-[380px] mx-auto">
+                  جرّب تكتب جزء من الاسم أو الكود أو استخدم فلتر السعر
                 </p>
                 {hasFilters && (
                   <button
                     type="button"
                     onClick={clearFilters}
-                    className="min-h-[44px] px-5 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-[15px] font-medium text-[var(--text)] hover:bg-[var(--bg)] cursor-pointer"
+                    className="min-h-[44px] px-5 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] text-[15px] font-medium text-[var(--text)] hover:bg-[var(--bg)] cursor-pointer"
                   >
                     عرض كل الأصناف
                   </button>
@@ -1032,44 +1254,58 @@ export default function App() {
               </div>
             ) : (
               <>
-                {/* Current page only (24 cards max loaded at a time) */}
-                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-3 sm:gap-4">
-                  {paginatedProducts.map((product, index) => (
-                    <button
-                      key={product.code}
-                      type="button"
-                      onClick={() => setSelectedProduct(product)}
-                      className="group text-right bg-[var(--surface)] border border-[var(--border)] hover:border-[#C9C1B4] rounded-[12px] overflow-hidden flex flex-col h-full transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
-                    >
-                      <div className="aspect-square w-full bg-[var(--surface)] p-3 sm:p-4 border-b border-[var(--border)]/60 shrink-0">
-                        <ProductImage
-                          imageId={product.imageId}
-                          productCode={product.code}
-                          alt={product.name}
-                          size={400}
-                          eager={index < 5}
-                          highPriority={index < 2}
-                          onLoadSuccess={handleImageLoadSuccess}
-                          onFinalError={handleImageFinalError}
-                          className="transition-transform duration-200 group-hover:scale-[1.02]"
-                        />
-                      </div>
+                {/* 2 columns on phone (12px gap), 3 on tablet, 4 from 1200px on desktop — current page only */}
+                <div className="grid grid-cols-2 md:grid-cols-3 min-[1200px]:grid-cols-4 gap-3">
+                  {paginatedProducts.map((product, index) => {
+                    const shownName = product.displayName || product.name;
+                    const priceNumeric = formatPriceEgp(product.price).replace(' ج.م', '');
+                    return (
+                      <button
+                        key={product.code}
+                        type="button"
+                        onClick={() => openProductDetails(product)}
+                        className="group text-right bg-[var(--surface)] border border-[var(--border)] hover:border-[#C8C0B3] rounded-[12px] overflow-hidden flex flex-col h-full transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+                      >
+                        <div className="w-full shrink-0 overflow-hidden bg-white">
+                          <ProductImage
+                            imageId={product.imageId}
+                            productCode={product.code}
+                            alt={shownName}
+                            size={800}
+                            variant="card"
+                            eager={index < 4}
+                            highPriority={index < 2}
+                            onLoadSuccess={handleImageLoadSuccess}
+                            onFinalError={handleImageFinalError}
+                          />
+                        </div>
 
-                      <div className="flex-1 w-full p-3 sm:p-3.5 flex flex-col gap-1.5">
-                        <h3 className="text-[14px] sm:text-[15px] font-medium text-[var(--text)] leading-[1.45] line-clamp-2 min-h-[2.9em]">
-                          <BdiText text={product.name} />
-                        </h3>
-                        <p className="text-[12px] text-[var(--muted)] tabular-nums truncate">
-                          <bdi dir="ltr">{product.code}</bdi>
-                        </p>
-                        <p className="mt-auto pt-1.5 text-[16px] sm:text-[17px] font-bold text-[var(--accent)] tabular-nums">
-                          {formatPriceEgp(product.price)}
-                        </p>
-                      </div>
-                    </button>
-                  ))}
+                        <div className="flex-1 w-full p-3 flex flex-col gap-1">
+                          <h3 className="text-[15px] font-medium text-[var(--text)] leading-[1.38] line-clamp-2 min-h-[2.76em]">
+                            <BdiText text={shownName} />
+                          </h3>
+
+                          <p className="text-[12px] text-[var(--muted)] tabular-nums truncate">
+                            <bdi dir="ltr">{product.code}</bdi>
+                            {product.model && (
+                              <>
+                                <span aria-hidden="true"> · </span>
+                                <bdi dir="ltr">{product.model}</bdi>
+                              </>
+                            )}
+                          </p>
+
+                          <p className="mt-auto pt-1.5 text-[18px] font-bold text-[var(--accent)] tabular-nums leading-tight">
+                            <bdi dir="ltr">{priceNumeric}</bdi>{' '}
+                            <span className="text-[12px] font-medium">ج.م</span>
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
 
+                {/* Numbered Pagination (24 items per page) */}
                 <Pagination
                   currentPage={safePage}
                   totalPages={totalPages}
@@ -1083,24 +1319,29 @@ export default function App() {
         </div>
       </main>
 
-      {/* Dedicated Print-Only PDF Layout (ALL matching products across all pages) */}
+      {/* Dedicated Dual-Mode Print Catalog (ALL matching products) */}
       {showPrintLayout && (
         <PrintCatalog
+          mode={pdfMode}
           companyName={companyName}
           hasLogo={config.hasLogo}
           selectedGroup={selectedGroup}
           selectedFamily={selectedFamily}
           query={query}
-          printDate={formatShortArabicDate(new Date().toISOString())}
+          monthYear={formatArabicMonthYear()}
+          printDate={formatArabicDate()}
           products={filteredProducts}
         />
       )}
 
+      {/* Smart Price, Family & Sort Bottom Sheet (mobile) */}
       <FilterBottomSheet
         open={filterSheetOpen}
         onClose={() => setFilterSheetOpen(false)}
         onClear={() => {
           setSelectedFamily('');
+          setMinPriceInput('');
+          setMaxPriceInput('');
           setSortOption('default');
         }}
         resultCount={filteredProducts.length}
@@ -1110,51 +1351,33 @@ export default function App() {
         onSelectFamily={setSelectedFamily}
         sortOption={sortOption}
         onSelectSort={setSortOption}
+        minPriceInput={minPriceInput}
+        maxPriceInput={maxPriceInput}
+        onChangeMinPrice={setMinPriceInput}
+        onChangeMaxPrice={setMaxPriceInput}
+        onApplyPricePreset={(min, max) => {
+          setMinPriceInput(min);
+          setMaxPriceInput(max);
+        }}
+        availablePriceBounds={availablePriceBounds}
       />
 
-      {showLargePdfWarning && (
-        <div
-          className="no-print fixed inset-0 z-50 flex items-center justify-center bg-[#1F2421]/55 p-4"
-          onClick={() => setShowLargePdfWarning(false)}
-          role="dialog"
-          aria-modal="true"
-        >
-          <div
-            className="w-full max-w-[440px] bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-6"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 className="text-[18px] font-bold text-[var(--text)] mb-2 tabular-nums">
-              عدد الأصناف كبير ({filteredProducts.length})
-            </h2>
-            <p className="text-[15px] text-[var(--muted)] leading-relaxed mb-6">
-              للحصول على ملف PDF أخف وأسرع في الإرسال، يُفضّل اختيار مجموعة واحدة أولاً. يمكنك المتابعة بتصدير كل النتائج إن رغبت.
-            </p>
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="button"
-                onClick={() => setShowLargePdfWarning(false)}
-                className="flex-1 min-h-[44px] px-4 rounded-[10px] bg-[var(--accent)] text-white text-[15px] font-medium cursor-pointer"
-              >
-                اختيار مجموعة أولاً
-              </button>
-              <button
-                type="button"
-                onClick={startPdfExport}
-                className="flex-1 min-h-[44px] px-4 rounded-[10px] border border-[var(--border)] text-[var(--text)] text-[15px] font-medium hover:bg-[var(--bg)] cursor-pointer"
-              >
-                متابعة على أي حال
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* PDF Choice Bottom Sheet ("PDF للموبايل" vs "PDF للطباعة") */}
+      <PdfChoiceSheet
+        open={pdfSheetOpen}
+        resultCount={filteredProducts.length}
+        selectedGroup={selectedGroup}
+        onClose={() => setPdfSheetOpen(false)}
+        onConfirm={startPdfExport}
+      />
 
+      {/* PDF Image Preload Progress Overlay */}
       {isPreparingPdf && (
         <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-[#1F2421]/55 p-4">
-          <div className="w-full max-w-[380px] bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-6 text-center">
+          <div className="w-full max-w-[360px] bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-6 text-center">
             <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)] mx-auto mb-3" />
             <p className="text-[16px] font-bold text-[var(--text)] mb-1">
-              جاري تجهيز ملف PDF...
+              {pdfMode === 'mobile' ? 'جاري تجهيز PDF للموبايل...' : 'جاري تجهيز PDF للطباعة...'}
             </p>
             <p className="text-[14px] text-[var(--muted)] tabular-nums mb-4">
               {pdfProgress.loaded} / {pdfProgress.total}
@@ -1175,10 +1398,8 @@ export default function App() {
         </div>
       )}
 
-      <ZoomModal
-        product={selectedProduct}
-        onClose={() => setSelectedProduct(null)}
-      />
+      {/* Full-screen mobile / dialog desktop Product Details */}
+      <ZoomModal product={selectedProduct} onClose={closeProductDetails} />
     </div>
   );
 }

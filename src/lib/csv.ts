@@ -1,6 +1,7 @@
 import Papa from 'papaparse';
 import type { Product } from '../types/catalog.ts';
 import { extractDriveFileId } from './drive.ts';
+import { extractModelFromName } from './model.ts';
 import { cleanText, normalizeArabic, parsePriceValue } from './text.ts';
 
 const REQUIRED_HEADERS = {
@@ -92,6 +93,7 @@ export function parseCatalogCsv(csvText: string, contentType?: string | null): P
     seenCodes.add(code);
 
     const name = cleanText(String(row[headerMap.name] ?? '')) || code;
+    const { model, displayName } = extractModelFromName(name);
     const family = cleanText(String(row[headerMap.family] ?? '')) || 'عام';
     const group = cleanText(String(row[headerMap.group] ?? '')) || 'عام';
     const rawPrice = cleanText(String(row[headerMap.price] ?? ''));
@@ -102,6 +104,8 @@ export function parseCatalogCsv(csvText: string, contentType?: string | null): P
     products.push({
       code,
       name,
+      displayName,
+      model,
       family,
       group,
       price,

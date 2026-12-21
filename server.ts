@@ -14,7 +14,8 @@ import type {
 } from './src/types/catalog.ts';
 
 const PORT = Number(process.env.PORT || 3000);
-const REVALIDATE_MS = 60_000;
+const REVALIDATE_MS = 15_000;
+const FORCE_REFRESH_COOLDOWN_MS = 5_000;
 const FETCH_TIMEOUT_MS = 15_000;
 const COOKIE_NAME = 'catalog_session';
 const SESSION_MAX_AGE_SEC = 30 * 24 * 60 * 60; // 30 days
@@ -31,46 +32,54 @@ const getCompanyName = () =>
     process.env.VITE_COMPANY_NAME ||
     'شركة دريم للتجارة والتوزيع').trim();
 
-// Path to the user's uploaded real CSV used ONLY when SHEET_ID is not yet set in env.
-const LOCAL_UPLOADED_CSV_PATH = path.resolve(
-  process.cwd(),
-  'public/assets/aistudio/____________________1fcad097'
-);
-
 // Path to optional brand logo placed at /public/logo.svg
 const LOGO_SVG_PATH = path.resolve(process.cwd(), 'public/logo.svg');
 const hasBrandLogo = () => fs.existsSync(LOGO_SVG_PATH);
 
-// In-memory catalog cache (never stores an empty catalog).
+// In-memory catalog cache (never stores an empty catalog, and never falls back to static files).
 // `products` holds ONLY products with a valid Google Drive file ID.
 interface CatalogCache {
   products: Product[];
   withoutImage: Product[];
   lastUpdated: string;
   fetchedAt: number;
-  source: 'google-sheet' | 'uploaded-csv';
+  sheetKey: string;
 }
 
 let catalogCache: CatalogCache | null = null;
 let inflightRefresh: Promise<CatalogCache> | null = null;
 
-// Simple in-memory rate limit for ACCESS_CODE attempts per IP.
+// Simple in-memory rate limit maps per IP.
 const authAttempts = new Map<string, { count: number; resetAt: number }>();
+const apiRequests = new Map<string, { count: number; resetAt: number }>();
 
-function isRateLimited(ip: string): boolean {
+function checkRateLimit(
+  store: Map<string, { count: number; resetAt: number }>,
+  ip: string,
+  maxRequests: number,
+  windowMs = 60_000
+): boolean {
   const now = Date.now();
-  if (authAttempts.size > 1000) {
-    for (const [key, val] of authAttempts) {
-      if (now > val.resetAt) authAttempts.delete(key);
+  if (store.size > 1000) {
+    for (const [key, val] of store) {
+      if (now > val.resetAt) store.delete(key);
     }
   }
-  const entry = authAttempts.get(ip);
+  const entry = store.get(ip);
   if (!entry || now > entry.resetAt) {
-    authAttempts.set(ip, { count: 1, resetAt: now + 60_000 });
+    store.set(ip, { count: 1, resetAt: now + windowMs });
     return false;
   }
   entry.count += 1;
-  return entry.count > 12;
+  return entry.count > maxRequests;
+}
+
+function isRateLimited(ip: string): boolean {
+  return checkRateLimit(authAttempts, ip, 12);
+}
+
+function isApiRateLimited(ip: string): boolean {
+  return checkRateLimit(apiRequests, ip, 90);
 }
 
 function sha256(value: string): Buffer {
@@ -180,84 +189,91 @@ async function fetchFreshCatalog(): Promise<CatalogCache> {
   const sheetId = getSheetId();
   const sheetGid = getSheetGid();
 
-  if (sheetId) {
-    if (!/^[a-zA-Z0-9_-]{15,}$/.test(sheetId)) {
-      throw new Error('صيغة SHEET_ID غير صحيحة.');
-    }
-    if (!/^\d+$/.test(sheetGid)) {
-      throw new Error('صيغة SHEET_GID غير صحيحة.');
-    }
-
-    const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
-      sheetId
-    )}/export?format=csv&gid=${encodeURIComponent(sheetGid)}`;
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-    try {
-      const response = await fetch(url, {
-        signal: controller.signal,
-        headers: {
-          Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.1',
-          'Cache-Control': 'no-cache',
-        },
-        redirect: 'follow',
-      });
-
-      if (!response.ok) {
-        throw new Error(`فشل جلب البيانات من Google Sheets (رمز ${response.status}).`);
-      }
-
-      const contentType = response.headers.get('content-type');
-      const csvText = await response.text();
-      const allProducts = parseCatalogCsv(csvText, contentType);
-      const { visible, withoutImage } = splitCatalogByImage(allProducts);
-
-      if (visible.length === 0) {
-        throw new Error('لم يتم العثور على أصناف تحتوي على صور صالحة من Google Drive.');
-      }
-
-      return {
-        products: visible,
-        withoutImage,
-        lastUpdated: new Date().toISOString(),
-        fetchedAt: Date.now(),
-        source: 'google-sheet',
-      };
-    } finally {
-      clearTimeout(timer);
-    }
+  if (!sheetId) {
+    catalogCache = null;
+    throw new Error(
+      'لم يتم ربط Google Sheet بعد. أضف SHEET_ID (و SHEET_GID اختيارياً) في متغيرات البيئة (Secrets) لتظهر البيانات مباشرة.'
+    );
   }
 
-  // No SHEET_ID configured in env: read user's uploaded CSV strictly on server if present.
-  if (fs.existsSync(LOCAL_UPLOADED_CSV_PATH)) {
-    const csvText = await fs.promises.readFile(LOCAL_UPLOADED_CSV_PATH, 'utf8');
-    const allProducts = parseCatalogCsv(csvText, 'text/csv');
+  if (!/^[a-zA-Z0-9_-]{15,}$/.test(sheetId)) {
+    catalogCache = null;
+    throw new Error('صيغة SHEET_ID غير صحيحة.');
+  }
+  if (!/^\d+$/.test(sheetGid)) {
+    catalogCache = null;
+    throw new Error('صيغة SHEET_GID غير صحيحة.');
+  }
+
+  const sheetKey = `${sheetId}:${sheetGid}`;
+  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+    sheetId
+  )}/export?format=csv&gid=${encodeURIComponent(sheetGid)}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.1',
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
+      redirect: 'follow',
+    });
+
+    if (!response.ok) {
+      throw new Error(`فشل جلب البيانات من Google Sheets (رمز ${response.status}).`);
+    }
+
+    const contentType = response.headers.get('content-type');
+    const csvText = await response.text();
+    const allProducts = parseCatalogCsv(csvText, contentType);
     const { visible, withoutImage } = splitCatalogByImage(allProducts);
+
     if (visible.length === 0) {
       throw new Error('لم يتم العثور على أصناف تحتوي على صور صالحة من Google Drive.');
     }
-    const stat = await fs.promises.stat(LOCAL_UPLOADED_CSV_PATH);
+
     return {
       products: visible,
       withoutImage,
-      lastUpdated: stat.mtime.toISOString(),
+      lastUpdated: new Date().toISOString(),
       fetchedAt: Date.now(),
-      source: 'uploaded-csv',
+      sheetKey,
     };
+  } finally {
+    clearTimeout(timer);
   }
-
-  throw new Error('لم يتم ضبط متغير البيئة SHEET_ID بعد.');
 }
 
-async function getCatalogWithRevalidation(): Promise<{
+async function getCatalogWithRevalidation(forceRefresh = false): Promise<{
   cache: CatalogCache;
   stale: boolean;
 }> {
+  const sheetId = getSheetId();
+  const sheetGid = getSheetGid();
+  if (!sheetId) {
+    catalogCache = null;
+    throw new Error(
+      'لم يتم ربط Google Sheet بعد. أضف SHEET_ID (و SHEET_GID اختيارياً) في متغيرات البيئة (Secrets) لتظهر البيانات مباشرة.'
+    );
+  }
+
+  const currentSheetKey = `${sheetId}:${sheetGid}`;
+  if (catalogCache && catalogCache.sheetKey !== currentSheetKey) {
+    catalogCache = null;
+  }
+
   const now = Date.now();
-  const isFresh = catalogCache !== null && now - catalogCache.fetchedAt < REVALIDATE_MS;
-  if (isFresh && catalogCache) {
+  const ageMs = catalogCache ? now - catalogCache.fetchedAt : Infinity;
+  const shouldUseCache =
+    catalogCache !== null &&
+    (forceRefresh ? ageMs < FORCE_REFRESH_COOLDOWN_MS : ageMs < REVALIDATE_MS);
+
+  if (shouldUseCache && catalogCache) {
     return { cache: catalogCache, stale: false };
   }
 
@@ -276,8 +292,8 @@ async function getCatalogWithRevalidation(): Promise<{
     const fresh = await inflightRefresh;
     return { cache: fresh, stale: false };
   } catch (err) {
-    // Keep serving last good cached version if available; never cache an empty catalog.
-    if (catalogCache) {
+    // Keep serving last good cached version ONLY for transient Google Sheets errors when SHEET_ID is valid.
+    if (catalogCache && catalogCache.sheetKey === currentSheetKey) {
       console.error('[catalog] Refresh failed, serving last good cache:', err);
       return { cache: catalogCache, stale: true };
     }
@@ -292,11 +308,57 @@ async function startServer() {
   app.use(express.json({ limit: '16kb' }));
 
   // Global security & noindex headers
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (
+      req.secure ||
+      req.headers['x-forwarded-proto'] === 'https' ||
+      process.env.NODE_ENV === 'production'
+    ) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
     next();
+  });
+
+  // Never serve raw uploaded spreadsheet assets over HTTP
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    let decodedPath = req.path;
+    try {
+      decodedPath = decodeURIComponent(req.path);
+    } catch {
+      decodedPath = req.path;
+    }
+    const normalized = path.posix.normalize(decodedPath).toLowerCase();
+    if (normalized.startsWith('/assets/aistudio')) {
+      res.status(404).end();
+      return;
+    }
+    // Block dev-only image review routes in production
+    if (
+      process.env.NODE_ENV === 'production' &&
+      (normalized === '/dev' ||
+        normalized.startsWith('/dev/') ||
+        normalized.startsWith('/api/dev/'))
+    ) {
+      res.status(404).end();
+      return;
+    }
+    next();
+  });
+
+  // Prevent browser 404 errors on /favicon.ico
+  app.get('/favicon.ico', (_req: Request, res: Response) => {
+    const iconPath = path.resolve(process.cwd(), 'public/icon.svg');
+    if (fs.existsSync(iconPath)) {
+      res.type('image/svg+xml');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(iconPath);
+      return;
+    }
+    res.status(204).end();
   });
 
   // Public bootstrap config — NEVER exposes SHEET_ID, SHEET_GID, or ACCESS_CODE.
@@ -307,6 +369,7 @@ async function startServer() {
       requiresAccessCode,
       authenticated: isRequestAuthenticated(req),
       hasLogo: hasBrandLogo(),
+      sheetConfigured: Boolean(getSheetId()),
     };
     res.setHeader('Cache-Control', 'no-store');
     res.json(payload);
@@ -334,7 +397,7 @@ async function startServer() {
     }
 
     const submitted = typeof req.body?.code === 'string' ? req.body.code.trim() : '';
-    if (!submitted || !constantTimeEquals(submitted, expectedCode)) {
+    if (!submitted || submitted.length > 128 || !constantTimeEquals(submitted, expectedCode)) {
       res.status(401).json({ error: 'كود الدخول غير صحيح. حاول مرة أخرى.' });
       return;
     }
@@ -363,15 +426,38 @@ async function startServer() {
       return;
     }
 
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isApiRateLimited(ip)) {
+      res.status(429).json({
+        error: 'تم إرسال طلبات كثيرة جداً. يرجى الانتظار قليلاً ثم المحاولة مرة أخرى.',
+      });
+      return;
+    }
+
+    if (!getSheetId()) {
+      catalogCache = null;
+      const response: CatalogResponse = {
+        companyName: getCompanyName(),
+        lastUpdated: '',
+        products: [],
+        unconfigured: true,
+      };
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.json(response);
+      return;
+    }
+
+    const forceRefresh = req.query.refresh === '1';
+
     try {
-      const { cache, stale } = await getCatalogWithRevalidation();
+      const { cache, stale } = await getCatalogWithRevalidation(forceRefresh);
       const response: CatalogResponse = {
         companyName: getCompanyName(),
         lastUpdated: cache.lastUpdated,
         products: cache.products,
         stale,
       };
-      res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+      res.setHeader('Cache-Control', 'private, no-store');
       res.json(response);
     } catch (err) {
       console.error('[catalog] Failed to load catalog:', err);
@@ -380,6 +466,7 @@ async function startServer() {
       const message = isSafeArabicError
         ? err.message
         : 'تعذر تحميل بيانات الكتالوج حالياً. يرجى المحاولة مرة أخرى.';
+      res.setHeader('Cache-Control', 'private, no-store');
       res.status(503).json({ error: message });
     }
   });
@@ -391,6 +478,12 @@ async function startServer() {
       return;
     }
 
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    if (isApiRateLimited(ip)) {
+      res.status(429).json({ error: 'تم إرسال طلبات كثيرة جداً.' });
+      return;
+    }
+
     const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 64) : '';
     if (!q) {
       res.json({ match: null });
@@ -398,15 +491,52 @@ async function startServer() {
     }
 
     try {
-      const { cache } = await getCatalogWithRevalidation();
+      const { cache } = await getCatalogWithRevalidation(false);
       const found = findExactCodeOrModelMatch(cache.withoutImage, q);
       const match: NoImageMatch | null = found
-        ? { code: found.code, name: found.name, price: found.price }
+        ? {
+            code: found.code,
+            name: found.name,
+            displayName: found.displayName,
+            model: found.model,
+            price: found.price,
+          }
         : null;
       res.setHeader('Cache-Control', 'private, no-store');
       res.json({ match });
     } catch {
       res.json({ match: null });
+    }
+  });
+
+  // Dev-only endpoint for /dev/images visual crop audit (strictly blocked in production).
+  app.get('/api/dev/images', async (_req: Request, res: Response) => {
+    if (process.env.NODE_ENV === 'production') {
+      res.status(404).end();
+      return;
+    }
+    try {
+      if (getSheetId()) {
+        const { cache } = await getCatalogWithRevalidation(false);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ products: cache.products });
+        return;
+      }
+      const devCsvPath = path.resolve(
+        process.cwd(),
+        'public/assets/aistudio/____________________1fcad097'
+      );
+      if (fs.existsSync(devCsvPath)) {
+        const csvText = await fs.promises.readFile(devCsvPath, 'utf8');
+        const allProducts = parseCatalogCsv(csvText, 'text/csv');
+        const { visible } = splitCatalogByImage(allProducts);
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({ products: visible });
+        return;
+      }
+      res.json({ products: [] });
+    } catch {
+      res.status(500).json({ error: 'تعذر قراءة الصور في وضع التطوير.' });
     }
   });
 

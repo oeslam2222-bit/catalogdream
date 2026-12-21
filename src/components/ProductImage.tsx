@@ -1,11 +1,22 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { getDriveThumbnailUrl } from '../lib/drive.ts';
+import {
+  DEFAULT_SQUARE_CROP,
+  IMAGE_CROP_OVERRIDES,
+  computeCropStyle,
+  isNearlySquare,
+  type CropBox,
+} from '../config/imageCropOverrides.ts';
+
+export type ProductImageVariant = 'card' | 'detail' | 'circle' | 'print';
 
 interface ProductImageProps {
   imageId: string | null;
   productCode: string;
   alt: string;
-  size?: 400 | 1000;
+  size?: 400 | 800 | 1000 | 1600;
+  variant?: ProductImageVariant;
+  disableCrop?: boolean;
   eager?: boolean;
   highPriority?: boolean;
   onLoadSuccess?: (productCode: string) => void;
@@ -17,7 +28,9 @@ export const ProductImage: React.FC<ProductImageProps> = ({
   imageId,
   productCode,
   alt,
-  size = 400,
+  size = 800,
+  variant = 'card',
+  disableCrop = false,
   eager = false,
   highPriority = false,
   onLoadSuccess,
@@ -28,12 +41,14 @@ export const ProductImage: React.FC<ProductImageProps> = ({
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(!baseUrl);
+  const [naturalDims, setNaturalDims] = useState<{ w: number; h: number } | null>(null);
   const retryTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setAttempt(0);
     setLoaded(false);
     setFailed(!baseUrl);
+    setNaturalDims(null);
     return () => {
       if (retryTimerRef.current !== null) {
         window.clearTimeout(retryTimerRef.current);
@@ -41,13 +56,30 @@ export const ProductImage: React.FC<ProductImageProps> = ({
     };
   }, [baseUrl, productCode]);
 
+  const override = IMAGE_CROP_OVERRIDES[productCode];
+
+  const activeCrop: CropBox | null = useMemo(() => {
+    if (disableCrop) return null;
+    if (override === 'contain') return null;
+    if (override) return override;
+    if (!naturalDims) return null;
+    return isNearlySquare(naturalDims.w, naturalDims.h) ? DEFAULT_SQUARE_CROP : null;
+  }, [disableCrop, override, naturalDims]);
+
+  const cropCss = useMemo(
+    () => (activeCrop ? computeCropStyle(activeCrop) : null),
+    [activeCrop]
+  );
+
   const src = baseUrl
     ? attempt === 0
       ? baseUrl
       : `${baseUrl}&_r=${attempt}`
     : null;
 
-  const handleLoad = () => {
+  const handleLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    setNaturalDims({ w: img.naturalWidth, h: img.naturalHeight });
     setLoaded(true);
     setFailed(false);
     onLoadSuccess?.(productCode);
@@ -55,7 +87,6 @@ export const ProductImage: React.FC<ProductImageProps> = ({
 
   const handleError = () => {
     if (attempt < 1 && baseUrl) {
-      // Retry once after a short delay for transient Drive hiccups
       retryTimerRef.current = window.setTimeout(() => {
         setAttempt(1);
       }, 350);
@@ -68,35 +99,122 @@ export const ProductImage: React.FC<ProductImageProps> = ({
   if (!src || failed) {
     return (
       <div
-        className={`w-full h-full flex items-center justify-center bg-[var(--surface)] text-[var(--muted)] text-xs text-center p-2 select-none ${className}`}
+        className={`relative w-full h-full flex items-center justify-center bg-[#FAF8F5] text-[var(--muted)] text-[12px] text-center p-2 select-none ${
+          variant === 'circle' ? 'rounded-full' : ''
+        } ${className}`}
         aria-label="الصورة غير متاحة"
       >
-        <span>تعذر تحميل الصورة</span>
+        {variant !== 'circle' && <span>الصورة غير متاحة</span>}
       </div>
     );
   }
 
+  // Group circle: use the exact same cropped box, then center it with cover inside the 62px circle
+  if (variant === 'circle') {
+    const visibleW = activeCrop ? activeCrop.right - activeCrop.left : 87;
+    const visibleH = activeCrop ? activeCrop.bottom - activeCrop.top : 74.5;
+    const isLandscapeCrop = visibleW >= visibleH;
+
+    return (
+      <div className={`relative w-full h-full overflow-hidden rounded-full bg-white ${className}`}>
+        {!loaded && (
+          <div className="absolute inset-0 bg-[#F3EFE8] animate-pulse" aria-hidden="true" />
+        )}
+        {activeCrop && cropCss ? (
+          <div
+            className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 overflow-hidden"
+            style={{
+              aspectRatio: cropCss.aspectRatio,
+              height: isLandscapeCrop ? '100%' : 'auto',
+              width: isLandscapeCrop ? 'auto' : '100%',
+            }}
+          >
+            <img
+              src={src}
+              alt={alt}
+              loading={eager ? 'eager' : 'lazy'}
+              decoding={eager ? 'sync' : 'async'}
+              referrerPolicy="no-referrer"
+              onLoad={handleLoad}
+              onError={handleError}
+              className={`absolute max-w-none transition-opacity duration-200 ${
+                loaded ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{
+                width: cropCss.width,
+                height: cropCss.height,
+                left: cropCss.left,
+                top: cropCss.top,
+              }}
+            />
+          </div>
+        ) : (
+          <img
+            src={src}
+            alt={alt}
+            loading={eager ? 'eager' : 'lazy'}
+            decoding={eager ? 'sync' : 'async'}
+            referrerPolicy="no-referrer"
+            onLoad={handleLoad}
+            onError={handleError}
+            className={`w-full h-full object-contain p-1.5 transition-opacity duration-200 ${
+              loaded ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // Standard card, detail, and print layout: wrapper aspect-ratio matches kept crop area (87/74.5)
+  const wrapperAspect = cropCss ? cropCss.aspectRatio : '87 / 74.5';
+
   return (
-    <div className={`relative w-full h-full flex items-center justify-center ${className}`}>
+    <div
+      className={`relative w-full overflow-hidden bg-white ${className}`}
+      style={{ aspectRatio: wrapperAspect }}
+    >
       {!loaded && (
         <div
-          className="absolute inset-0 bg-[#F3EFE8] animate-pulse rounded-[6px]"
+          className="absolute inset-0 bg-[#F3EFE8] animate-pulse"
           aria-hidden="true"
         />
       )}
-      <img
-        src={src}
-        alt={alt}
-        loading={eager ? 'eager' : 'lazy'}
-        decoding={eager ? 'sync' : 'async'}
-        fetchPriority={highPriority ? 'high' : undefined}
-        referrerPolicy="no-referrer"
-        onLoad={handleLoad}
-        onError={handleError}
-        className={`w-full h-full object-contain transition-opacity duration-200 ${
-          loaded ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
+      {activeCrop && cropCss ? (
+        <img
+          src={src}
+          alt={alt}
+          loading={eager ? 'eager' : 'lazy'}
+          decoding={eager ? 'sync' : 'async'}
+          fetchPriority={highPriority ? 'high' : undefined}
+          referrerPolicy="no-referrer"
+          onLoad={handleLoad}
+          onError={handleError}
+          className={`absolute max-w-none transition-opacity duration-200 ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
+          style={{
+            width: cropCss.width,
+            height: cropCss.height,
+            left: cropCss.left,
+            top: cropCss.top,
+          }}
+        />
+      ) : (
+        <img
+          src={src}
+          alt={alt}
+          loading={eager ? 'eager' : 'lazy'}
+          decoding={eager ? 'sync' : 'async'}
+          fetchPriority={highPriority ? 'high' : undefined}
+          referrerPolicy="no-referrer"
+          onLoad={handleLoad}
+          onError={handleError}
+          className={`w-full h-full object-contain transition-opacity duration-200 ${
+            loaded ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      )}
     </div>
   );
 };

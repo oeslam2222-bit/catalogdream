@@ -38,10 +38,10 @@ export function extractDriveFileId(raw: string): string | null {
   return null;
 }
 
-/** Builds a Google Drive thumbnail URL (w400 for cards, w1000 for zoom view). */
+/** Builds a Google Drive thumbnail URL (w800 for cards/PDF, w1600 for details). */
 export function getDriveThumbnailUrl(
   idOrUrl: string | null | undefined,
-  size: 400 | 1000 = 400
+  size: 400 | 800 | 1000 | 1600 = 800
 ): string | null {
   if (!idOrUrl) return null;
   const id = SAFE_DRIVE_ID_RE.test(idOrUrl) ? idOrUrl : extractDriveFileId(idOrUrl);

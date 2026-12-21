@@ -1,10 +1,13 @@
-const SHELL_CACHE = 'dream-catalog-shell-v1';
-const IMAGE_CACHE = 'dream-catalog-images-v1';
-const MAX_IMAGE_ENTRIES = 500;
+const SHELL_CACHE = 'dream-catalog-shell-v2';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(['/', '/manifest.webmanifest', '/icon.svg'])).catch(() => {})
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) =>
+        cache.addAll(['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'])
+      )
+      .catch(() => {})
   );
   self.skipWaiting();
 });
@@ -14,7 +17,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key !== SHELL_CACHE && key !== IMAGE_CACHE)
+          .filter((key) => key !== SHELL_CACHE)
           .map((key) => caches.delete(key))
       )
     )
@@ -28,64 +31,46 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never cache private API endpoints in the Service Worker (app manages auth-aware snapshot caching)
-  if (url.pathname.startsWith('/api/')) {
+  // Always fetch API/prices and external resources directly from network (never cache)
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
     return;
   }
 
-  // Google Drive product thumbnails: cache-first for fast repeat browsing & offline viewing
-  if (url.hostname === 'drive.google.com' && url.pathname.startsWith('/thumbnail')) {
+  // Block caching of raw assets path
+  if (url.pathname.toLowerCase().startsWith('/assets/aistudio')) {
+    return;
+  }
+
+  // App shell HTML navigation: network-first, falling back to cached shell when offline
+  if (request.mode === 'navigate') {
     event.respondWith(
-      caches.open(IMAGE_CACHE).then(async (cache) => {
-        const cached = await cache.match(request);
-        if (cached) return cached;
-        try {
-          const response = await fetch(request);
-          if (response.ok || response.type === 'opaque') {
-            cache.put(request, response.clone()).then(async () => {
-              const keys = await cache.keys();
-              if (keys.length > MAX_IMAGE_ENTRIES) {
-                await cache.delete(keys[0]);
-              }
-            }).catch(() => {});
+      fetch(request)
+        .then((response) => {
+          if (response.ok) {
+            caches
+              .open(SHELL_CACHE)
+              .then((c) => c.put('/', response.clone()))
+              .catch(() => {});
           }
           return response;
-        } catch {
-          return Response.error();
-        }
-      })
+        })
+        .catch(() => caches.match('/'))
     );
     return;
   }
 
-  // Same-origin app shell & static assets: network-first for HTML, stale-while-revalidate for JS/CSS/fonts
-  if (url.origin === self.location.origin) {
-    if (request.mode === 'navigate') {
-      event.respondWith(
-        fetch(request)
-          .then((response) => {
-            if (response.ok) {
-              caches.open(SHELL_CACHE).then((c) => c.put('/', response.clone())).catch(() => {});
-            }
-            return response;
-          })
-          .catch(() => caches.match('/'))
-      );
-      return;
-    }
-
-    event.respondWith(
-      caches.match(request).then((cached) => {
-        const fetched = fetch(request)
-          .then((response) => {
-            if (response.ok) {
-              caches.open(SHELL_CACHE).then((c) => c.put(request, response.clone())).catch(() => {});
-            }
-            return response;
-          })
-          .catch(() => cached);
-        return cached || fetched;
+  // Static app shell files (JS/CSS/icons/manifest): network-first with cache fallback
+  event.respondWith(
+    fetch(request)
+      .then((response) => {
+        if (response.ok) {
+          caches
+            .open(SHELL_CACHE)
+            .then((c) => c.put(request, response.clone()))
+            .catch(() => {});
+        }
+        return response;
       })
-    );
-  }
+      .catch(() => caches.match(request))
+  );
 });

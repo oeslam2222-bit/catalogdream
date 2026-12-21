@@ -1,6 +1,8 @@
 export interface Product {
   code: string;
   name: string;
+  displayName: string;
+  model: string | null;
   family: string;
   group: string;
   price: number;
@@ -10,6 +12,8 @@ export interface Product {
 export interface NoImageMatch {
   code: string;
   name: string;
+  displayName: string;
+  model: string | null;
   price: number;
 }
 
@@ -18,6 +22,7 @@ export interface CatalogResponse {
   lastUpdated: string;
   products: Product[];
   stale?: boolean;
+  unconfigured?: boolean;
 }
 
 export interface PublicConfigResponse {
@@ -25,9 +30,14 @@ export interface PublicConfigResponse {
   requiresAccessCode: boolean;
   authenticated: boolean;
   hasLogo: boolean;
+  sheetConfigured: boolean;
 }
 
 export type SortOption = 'default' | 'price-asc' | 'price-desc' | 'name-asc';
+
+export type SearchScope = 'all' | 'name' | 'code';
+
+export type PdfMode = 'mobile' | 'print';
 
 export interface ParsedSearchQuery {
   raw: string;

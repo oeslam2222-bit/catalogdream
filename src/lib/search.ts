@@ -3,6 +3,7 @@ import type {
   ParsedSearchQuery,
   Product,
   RankedProduct,
+  SearchScope,
   SortOption,
 } from '../types/catalog.ts';
 import { normalizeArabic, normalizeModelKey, toLatinDigits } from './text.ts';
@@ -210,6 +211,8 @@ interface IndexedProduct {
   codeNorm: string;
   codeKey: string;
   nameNorm: string;
+  fullNameNorm: string;
+  nameTokens: string[];
   familyNorm: string;
   groupNorm: string;
   combinedNorm: string;
@@ -222,20 +225,29 @@ export function buildSearchIndex(products: Product[]): IndexedProduct[] {
   return products.map((product) => {
     const codeNorm = normalizeArabic(product.code);
     const codeKey = normalizeModelKey(product.code);
-    const nameNorm = normalizeArabic(product.name);
+    const nameNorm = normalizeArabic(product.displayName || product.name);
+    const fullNameNorm = normalizeArabic(product.name);
+    const modelNorm = normalizeArabic(product.model || '');
     const familyNorm = normalizeArabic(product.family);
     const groupNorm = normalizeArabic(product.group);
-    const combinedNorm = `${nameNorm} ${codeNorm} ${familyNorm} ${groupNorm}`;
+    const combinedNorm = `${fullNameNorm} ${codeNorm} ${modelNorm} ${familyNorm} ${groupNorm}`;
+    const nameTokens = fullNameNorm
+      .split(/[\s\-_/\\|.,()*+&]+/)
+      .filter(Boolean);
     const combinedTokens = combinedNorm
       .split(/[\s\-_/\\|.,()*+&]+/)
       .filter(Boolean);
-    const models = extractModelTokens(`${product.code} ${product.name}`);
+    const models = extractModelTokens(
+      `${product.code} ${product.model || ''} ${product.name}`
+    );
 
     return {
       product,
       codeNorm,
       codeKey,
       nameNorm,
+      fullNameNorm,
+      nameTokens,
       familyNorm,
       groupNorm,
       combinedNorm,
@@ -260,9 +272,36 @@ function passesPriceFilter(price: number, query: ParsedSearchQuery): boolean {
   return true;
 }
 
-function wordMatchesDirect(item: IndexedProduct, word: string): boolean {
+function wordMatchesDirect(
+  item: IndexedProduct,
+  word: string,
+  scope: SearchScope
+): boolean {
   const wordKey = normalizeModelKey(word);
 
+  if (scope === 'code') {
+    if (wordKey.length > 0 && item.codeKey.includes(wordKey)) return true;
+    if (item.codeNorm.includes(word)) return true;
+    if (
+      wordKey.length > 0 &&
+      item.modelKeys.some((mk) => mk.includes(wordKey) || wordKey.includes(mk))
+    ) {
+      return true;
+    }
+    if (
+      /^\d+$/.test(word) &&
+      item.modelDigits.some((d) => d === word || d.includes(word))
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  if (scope === 'name') {
+    return item.fullNameNorm.includes(word);
+  }
+
+  // scope === 'all'
   // Pure numeric token matches exact price OR substring in code/name/family/group OR model digits
   if (/^\d+(?:\.\d+)?$/.test(word)) {
     const num = Number.parseFloat(word);
@@ -284,12 +323,18 @@ function wordMatchesDirect(item: IndexedProduct, word: string): boolean {
   return item.combinedNorm.includes(word);
 }
 
-function wordMatchesFuzzy(item: IndexedProduct, word: string): boolean {
-  if (wordMatchesDirect(item, word)) return true;
+function wordMatchesFuzzy(
+  item: IndexedProduct,
+  word: string,
+  scope: SearchScope
+): boolean {
+  if (wordMatchesDirect(item, word, scope)) return true;
+  if (scope === 'code') return false;
   // Tolerate 1 typo ONLY on words of 4+ letters
   if (word.length < 4 || /^\d+$/.test(word)) return false;
 
-  return item.combinedTokens.some(
+  const tokens = scope === 'name' ? item.nameTokens : item.combinedTokens;
+  return tokens.some(
     (token) =>
       token.length >= 3 &&
       damerauLevenshteinBounded(word, token, 1) <= 1
@@ -337,9 +382,28 @@ function computeRank(item: IndexedProduct, query: ParsedSearchQuery): number {
 
 export function searchProducts(
   productsOrIndex: Product[] | IndexedProduct[],
-  rawQuery: string
+  rawQuery: string,
+  scope: SearchScope = 'all'
 ): { items: RankedProduct[]; parsed: ParsedSearchQuery; usedFuzzy: boolean } {
-  const parsed = parseSearchQuery(rawQuery);
+  // When searching strictly by code or name, avoid stripping numbers into price ranges
+  const parsed: ParsedSearchQuery =
+    scope === 'all'
+      ? parseSearchQuery(rawQuery)
+      : {
+          raw: rawQuery,
+          normalizedFull: normalizeArabic(rawQuery),
+          words: normalizeArabic(rawQuery)
+            .split(/\s+/)
+            .map((w) => w.trim())
+            .filter(Boolean),
+          minPrice: null,
+          maxPrice: null,
+          minInclusive: true,
+          maxInclusive: true,
+          priceLabel: null,
+          exactNumeric: null,
+        };
+
   const index: IndexedProduct[] =
     productsOrIndex.length > 0 && 'combinedNorm' in productsOrIndex[0]
       ? (productsOrIndex as IndexedProduct[])
@@ -361,7 +425,7 @@ export function searchProducts(
   const directMatches: RankedProduct[] = [];
   for (const item of index) {
     if (!passesPriceFilter(item.product.price, parsed)) continue;
-    const allMatch = parsed.words.every((w) => wordMatchesDirect(item, w));
+    const allMatch = parsed.words.every((w) => wordMatchesDirect(item, w, scope));
     if (allMatch) {
       directMatches.push({
         product: item.product,
@@ -377,9 +441,9 @@ export function searchProducts(
   }
 
   // Pass 2: 1-typo tolerance on 4+ letter words ONLY when there are no direct matches
-  const hasFuzzyEligibleWord = parsed.words.some(
-    (w) => w.length >= 4 && !/^\d+$/.test(w)
-  );
+  const hasFuzzyEligibleWord =
+    scope !== 'code' &&
+    parsed.words.some((w) => w.length >= 4 && !/^\d+$/.test(w));
   if (!hasFuzzyEligibleWord) {
     return { items: [], parsed, usedFuzzy: false };
   }
@@ -387,7 +451,7 @@ export function searchProducts(
   const fuzzyMatches: RankedProduct[] = [];
   for (const item of index) {
     if (!passesPriceFilter(item.product.price, parsed)) continue;
-    const allMatch = parsed.words.every((w) => wordMatchesFuzzy(item, w));
+    const allMatch = parsed.words.every((w) => wordMatchesFuzzy(item, w, scope));
     if (allMatch) {
       fuzzyMatches.push({
         product: item.product,
@@ -473,7 +537,7 @@ export function findExactCodeOrModelMatch(
   }
   if (qKey.length < 3) return null;
   for (const p of products) {
-    const models = extractModelTokens(`${p.code} ${p.name}`);
+    const models = extractModelTokens(`${p.code} ${p.model || ''} ${p.name}`);
     if (models.fullKeys.includes(qKey) || models.numericParts.includes(qKey)) {
       return p;
     }

@@ -42,9 +42,9 @@ export const Pagination: React.FC<PaginationProps> = ({
   return (
     <nav
       aria-label="صفحات الكتالوج"
-      className="mt-8 pt-5 border-t border-[var(--border)] flex flex-col sm:flex-row items-center justify-between gap-4"
+      className="mt-7 pt-5 border-t border-[var(--border)] flex flex-col sm:flex-row items-center justify-between gap-3.5"
     >
-      <p className="text-[14px] text-[var(--muted)] tabular-nums">
+      <p className="text-[13px] text-[var(--muted)] tabular-nums">
         عرض <strong className="font-bold text-[var(--text)]">{from}–{to}</strong> من{' '}
         <strong className="font-bold text-[var(--text)]">{totalItems}</strong> صنف
       </p>
@@ -55,7 +55,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           onClick={() => onPageChange(currentPage - 1)}
           disabled={currentPage <= 1}
           aria-label="الصفحة السابقة"
-          className="min-h-[44px] px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[14px] font-medium inline-flex items-center gap-1 hover:bg-[var(--bg)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+          className="min-h-[44px] px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[14px] font-medium inline-flex items-center gap-1 hover:bg-[#F3F0EA] disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
         >
           <ChevronRight className="w-4 h-4" />
           <span className="hidden sm:inline">السابق</span>
@@ -66,7 +66,7 @@ export const Pagination: React.FC<PaginationProps> = ({
             return (
               <span
                 key={`e-${idx}`}
-                className="w-8 text-center text-[var(--muted)] select-none"
+                className="w-7 text-center text-[var(--muted)] select-none"
                 aria-hidden="true"
               >
                 …
@@ -84,7 +84,7 @@ export const Pagination: React.FC<PaginationProps> = ({
               className={`min-w-[44px] min-h-[44px] px-2 rounded-[10px] border text-[14px] tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
                 active
                   ? 'bg-[var(--accent)] border-[var(--accent)] text-white font-bold'
-                  : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:bg-[var(--bg)]'
+                  : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:bg-[#F3F0EA]'
               }`}
             >
               {entry}
@@ -97,7 +97,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           onClick={() => onPageChange(currentPage + 1)}
           disabled={currentPage >= totalPages}
           aria-label="الصفحة التالية"
-          className="min-h-[44px] px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[14px] font-medium inline-flex items-center gap-1 hover:bg-[var(--bg)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+          className="min-h-[44px] px-3 rounded-[10px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[14px] font-medium inline-flex items-center gap-1 hover:bg-[#F3F0EA] disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
         >
           <span className="hidden sm:inline">التالي</span>
           <ChevronLeft className="w-4 h-4" />

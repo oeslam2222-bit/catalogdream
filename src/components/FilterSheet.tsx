@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { X } from 'lucide-react';
 import type { SortOption } from '../types/catalog.ts';
+import { toLatinDigits } from '../lib/text.ts';
 
 export interface FacetOption {
   name: string;
@@ -14,6 +15,13 @@ const SORT_OPTIONS: { value: SortOption; label: string }[] = [
   { value: 'name-asc', label: 'الاسم: أ - ي' },
 ];
 
+const PRICE_PRESETS: { label: string; min: string; max: string }[] = [
+  { label: 'أقل من 150', min: '', max: '150' },
+  { label: '150 - 300', min: '150', max: '300' },
+  { label: '300 - 600', min: '300', max: '600' },
+  { label: 'أكثر من 600', min: '600', max: '' },
+];
+
 interface FilterControlsProps {
   familyOptions: FacetOption[];
   totalInScope: number;
@@ -21,6 +29,12 @@ interface FilterControlsProps {
   onSelectFamily: (family: string) => void;
   sortOption: SortOption;
   onSelectSort: (sort: SortOption) => void;
+  minPriceInput: string;
+  maxPriceInput: string;
+  onChangeMinPrice: (val: string) => void;
+  onChangeMaxPrice: (val: string) => void;
+  onApplyPricePreset: (min: string, max: string) => void;
+  availablePriceBounds: { min: number; max: number } | null;
 }
 
 export const FilterControls: React.FC<FilterControlsProps> = ({
@@ -30,9 +44,94 @@ export const FilterControls: React.FC<FilterControlsProps> = ({
   onSelectFamily,
   sortOption,
   onSelectSort,
+  minPriceInput,
+  maxPriceInput,
+  onChangeMinPrice,
+  onChangeMaxPrice,
+  onApplyPricePreset,
+  availablePriceBounds,
 }) => {
+  const hasPrice = Boolean(minPriceInput.trim() || maxPriceInput.trim());
+
+  const cleanNumeric = (raw: string) =>
+    toLatinDigits(raw).replace(/[^\d.]/g, '');
+
   return (
     <div className="space-y-6">
+      {/* Smart Price Filter (من / إلى + quick presets) */}
+      <div>
+        <div className="flex items-center justify-between mb-2.5">
+          <h3 className="text-[13px] font-bold text-[var(--text)]">السعر (ج.م)</h3>
+          {hasPrice && (
+            <button
+              type="button"
+              onClick={() => onApplyPricePreset('', '')}
+              className="text-[12px] text-[var(--muted)] underline hover:text-[var(--text)] cursor-pointer"
+            >
+              مسح
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label htmlFor="price-min-input" className="block text-[12px] text-[var(--muted)] mb-1">
+              من
+            </label>
+            <input
+              id="price-min-input"
+              type="text"
+              inputMode="decimal"
+              value={minPriceInput}
+              onChange={(e) => onChangeMinPrice(cleanNumeric(e.target.value))}
+              placeholder={availablePriceBounds ? String(Math.floor(availablePriceBounds.min)) : '0'}
+              className="w-full h-[44px] px-3 rounded-[10px] bg-[var(--bg)] border border-[var(--border)] text-[16px] text-[var(--text)] tabular-nums placeholder:text-[var(--muted)]/70 focus:outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="price-max-input" className="block text-[12px] text-[var(--muted)] mb-1">
+              إلى
+            </label>
+            <input
+              id="price-max-input"
+              type="text"
+              inputMode="decimal"
+              value={maxPriceInput}
+              onChange={(e) => onChangeMaxPrice(cleanNumeric(e.target.value))}
+              placeholder={availablePriceBounds ? String(Math.ceil(availablePriceBounds.max)) : '1000'}
+              className="w-full h-[44px] px-3 rounded-[10px] bg-[var(--bg)] border border-[var(--border)] text-[16px] text-[var(--text)] tabular-nums placeholder:text-[var(--muted)]/70 focus:outline-none focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/20"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 mt-2.5">
+          {PRICE_PRESETS.map((preset) => {
+            const active =
+              minPriceInput.trim() === preset.min &&
+              maxPriceInput.trim() === preset.max;
+            return (
+              <button
+                key={preset.label}
+                type="button"
+                onClick={() =>
+                  active
+                    ? onApplyPricePreset('', '')
+                    : onApplyPricePreset(preset.min, preset.max)
+                }
+                className={`min-h-[38px] px-2 rounded-[8px] border text-[12px] tabular-nums transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[var(--accent)] border-[var(--accent)] text-white font-bold'
+                    : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:bg-[var(--bg)]'
+                }`}
+              >
+                {preset.label}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Sort */}
       <div>
         <h3 className="text-[13px] font-bold text-[var(--text)] mb-2.5">الترتيب</h3>
@@ -63,7 +162,7 @@ export const FilterControls: React.FC<FilterControlsProps> = ({
       {familyOptions.length > 0 && (
         <div>
           <h3 className="text-[13px] font-bold text-[var(--text)] mb-2.5">العائلات</h3>
-          <div className="space-y-1 max-h-[52vh] lg:max-h-[420px] overflow-y-auto pl-1">
+          <div className="space-y-1 max-h-[44vh] lg:max-h-[360px] overflow-y-auto pl-1">
             <button
               type="button"
               onClick={() => onSelectFamily('')}
@@ -153,11 +252,12 @@ export const FilterBottomSheet: React.FC<FilterBottomSheetProps> = ({
       aria-label="التصفية والترتيب"
     >
       <div
-        className="w-full max-h-[85vh] bg-[var(--surface)] border-t border-[var(--border)] rounded-t-[16px] flex flex-col"
+        className="w-full max-h-[88dvh] bg-[var(--surface)] border-t border-[var(--border)] rounded-t-[16px] flex flex-col"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border)] shrink-0">
-          <h2 className="text-[16px] font-bold text-[var(--text)]">العائلات والترتيب</h2>
+          <h2 className="text-[16px] font-bold text-[var(--text)]">السعر والعائلات والترتيب</h2>
           <button
             type="button"
             onClick={onClose}
@@ -186,7 +286,7 @@ export const FilterBottomSheet: React.FC<FilterBottomSheetProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 min-h-[44px] px-4 rounded-[10px] bg-[var(--accent)] text-white text-[15px] font-medium cursor-pointer tabular-nums"
+            className="flex-1 min-h-[44px] px-4 rounded-[10px] bg-[var(--accent)] text-white text-[15px] font-bold cursor-pointer tabular-nums"
           >
             عرض {resultCount} صنف
           </button>

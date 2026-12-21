@@ -97,6 +97,7 @@ export function usePWAInstall() {
 
   return {
     isInstallable: Boolean(deferredPrompt) && !isInstalled,
+    isInstalled,
     install,
   };
 }
