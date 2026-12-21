@@ -849,11 +849,11 @@ export default function App() {
           {/* Top row: Icon mark + Brand Title + Outlined PDF button */}
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-[42px] h-[42px] rounded-[11px] overflow-hidden border border-white/25 bg-[var(--accent)] shrink-0">
+              <div className="w-[44px] h-[44px] rounded-[11px] overflow-hidden border border-white/30 bg-white p-0.5 shrink-0 flex items-center justify-center">
                 <img
-                  src="/icon.svg"
+                  src="/logo.png"
                   alt="كتالوج دريم"
-                  className="w-full h-full object-cover"
+                  className="w-full h-full object-contain"
                 />
               </div>
               <div className="min-w-0">
@@ -982,9 +982,9 @@ export default function App() {
           <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[12px] bg-[var(--surface)] border border-[var(--border)]">
             <div className="flex items-center gap-2.5 min-w-0">
               <img
-                src="/icon.svg"
+                src="/logo.png"
                 alt="مندوب دريم"
-                className="w-8 h-8 rounded-[8px] shrink-0"
+                className="w-9 h-9 rounded-[9px] bg-white border border-[var(--border)] p-0.5 object-contain shrink-0"
               />
               <span className="text-[14px] text-[var(--text)] truncate">
                 ثبّت «مندوب دريم» على شاشة موبايلك

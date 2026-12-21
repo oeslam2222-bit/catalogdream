@@ -1,11 +1,11 @@
-const SHELL_CACHE = 'dream-catalog-shell-v2';
+const SHELL_CACHE = 'dream-catalog-shell-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(SHELL_CACHE)
       .then((cache) =>
-        cache.addAll(['/', '/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'])
+        cache.addAll(['/', '/manifest.webmanifest', '/logo.png', '/icon-192.png', '/icon-512.png', '/icon-maskable-512.png', '/apple-touch-icon.png'])
       )
       .catch(() => {})
   );

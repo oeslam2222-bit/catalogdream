@@ -351,9 +351,9 @@ async function startServer() {
 
   // Prevent browser 404 errors on /favicon.ico
   app.get('/favicon.ico', (_req: Request, res: Response) => {
-    const iconPath = path.resolve(process.cwd(), 'public/icon.svg');
+    const iconPath = path.resolve(process.cwd(), 'public/logo.png');
     if (fs.existsSync(iconPath)) {
-      res.type('image/svg+xml');
+      res.type('image/png');
       res.setHeader('Cache-Control', 'public, max-age=86400');
       res.sendFile(iconPath);
       return;

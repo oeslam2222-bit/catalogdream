@@ -40,11 +40,11 @@ export const InstallPage: React.FC<InstallPageProps> = ({
       dir="rtl"
     >
       <main className="w-full max-w-[400px] bg-[var(--surface)] border border-[var(--border)] rounded-[22px] p-7 sm:p-8 text-center">
-        <div className="mx-auto w-[96px] h-[96px] rounded-[24px] overflow-hidden border border-[var(--border)] bg-[var(--accent)] mb-5">
+        <div className="mx-auto w-[108px] h-[108px] rounded-[24px] overflow-hidden border border-[var(--border)] bg-white p-1.5 mb-5 flex items-center justify-center">
           <img
-            src="/icon.svg"
+            src="/logo.png"
             alt="مندوب دريم"
-            className="w-full h-full object-cover"
+            className="w-full h-full object-contain"
           />
         </div>
 

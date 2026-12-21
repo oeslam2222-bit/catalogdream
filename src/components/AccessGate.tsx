@@ -59,12 +59,15 @@ export const AccessGate: React.FC<AccessGateProps> = ({
           {hasLogo ? (
             <img src="/logo.svg" alt={companyName} className="h-9 w-auto mb-5" />
           ) : (
-            <p className="text-[14px] font-medium text-[var(--muted)] mb-3">
-              {companyName}
-            </p>
+            <img
+              src="/logo.png"
+              alt={companyName}
+              className="w-16 h-16 rounded-[14px] object-contain bg-white border border-[var(--border)] p-1 mb-4"
+            />
           )}
-          <div className="w-11 h-11 rounded-[10px] bg-[var(--bg)] border border-[var(--border)] flex items-center justify-center mb-4">
-            <Lock className="w-5 h-5 text-[var(--text)]" strokeWidth={1.6} />
+          <div className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[var(--muted)] mb-2">
+            <Lock className="w-3.5 h-3.5 text-[var(--accent)]" strokeWidth={1.8} />
+            <span>{companyName}</span>
           </div>
           <h1 className="text-[22px] font-bold text-[var(--text)] mb-2">
             دخول الكتالوج
