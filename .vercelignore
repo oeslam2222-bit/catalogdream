@@ -1,0 +1,5 @@
+public/assets/aistudio/____________________1fcad097
+tests/
+.env
+.env.*
+!.env.example

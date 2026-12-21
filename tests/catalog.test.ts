@@ -23,6 +23,7 @@ import {
   sortProducts,
 } from '../src/lib/search.ts';
 import { normalizeArabic, parsePriceValue } from '../src/lib/text.ts';
+import { getHealthStatus } from '../src/server/catalogService.ts';
 import type { Product } from '../src/types/catalog.ts';
 
 function makeProduct(
@@ -408,4 +409,26 @@ test('computeCropStyle and isNearlySquare match exact marketing-card crop spec',
     getDriveThumbnailUrl(sampleId, 1600),
     `https://drive.google.com/thumbnail?id=${sampleId}&sz=w1600`
   );
+});
+
+test('getHealthStatus returns only safe boolean/count fields with no IDs or secrets', async () => {
+  const prevSheetId = process.env.SHEET_ID;
+  delete process.env.SHEET_ID;
+  try {
+    const status = await getHealthStatus();
+    assert.deepEqual(Object.keys(status).sort(), [
+      'envConfigured',
+      'ok',
+      'productCount',
+      'sheetReachable',
+    ]);
+    assert.deepEqual(status, {
+      ok: true,
+      envConfigured: false,
+      sheetReachable: false,
+      productCount: 0,
+    });
+  } finally {
+    if (prevSheetId !== undefined) process.env.SHEET_ID = prevSheetId;
+  }
 });
