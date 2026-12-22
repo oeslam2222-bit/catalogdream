@@ -42,19 +42,20 @@ interface GroupTheme {
   accent: string;
 }
 
-/** Curated, harmonious kitchenware tones so each PDF group feels distinct yet unified. */
+/** Curated luxury kitchenware tones so each chapter feels distinct yet cohesive with gold. */
 const GROUP_THEMES: GroupTheme[] = [
-  { primary: '#1F4D3F', deep: '#14362B', soft: '#EAF3EE', border: '#C9DDD2', accent: '#D4AE5F' },
-  { primary: '#1C4E59', deep: '#12363E', soft: '#E8F2F4', border: '#C4DCE0', accent: '#D6AE60' },
-  { primary: '#3C5A34', deep: '#293F23', soft: '#EEF3EA', border: '#CEDCC6', accent: '#CFA455' },
-  { primary: '#2B444E', deep: '#1C2F36', soft: '#ECF1F3', border: '#C8D6DC', accent: '#D4AE5F' },
-  { primary: '#255246', deep: '#183A31', soft: '#EBF4F1', border: '#C5DED6', accent: '#D7B062' },
+  { primary: '#1F4D3F', deep: '#123127', soft: '#EAF3EE', border: '#C7DCD1', accent: '#D4AE5F' },
+  { primary: '#1C4E59', deep: '#103138', soft: '#E8F2F4', border: '#C2DAE0', accent: '#D6AE60' },
+  { primary: '#3B5A33', deep: '#24391F', soft: '#EEF3EA', border: '#CBDAC4', accent: '#CFA455' },
+  { primary: '#2D4858', deep: '#1A2C37', soft: '#EBF0F4', border: '#C5D3DD', accent: '#D4AE5F' },
+  { primary: '#5A3A2E', deep: '#39231B', soft: '#F5EEEB', border: '#DFCFC8', accent: '#D6AF64' },
+  { primary: '#255547', deep: '#15362C', soft: '#EBF4F1', border: '#C2DCD4', accent: '#D8B263' },
 ];
 
 export const PDF_CARDS_PER_PAGE = 6; // 2 columns x 3 rows
 export const PDF_INDEX_COLUMNS = 2;
-export const PDF_INDEX_ROWS = 13;
-export const PDF_INDEX_PER_PAGE = PDF_INDEX_COLUMNS * PDF_INDEX_ROWS;
+export const PDF_INDEX_ROWS_MAX = 11;
+export const PDF_INDEX_PER_PAGE = PDF_INDEX_COLUMNS * PDF_INDEX_ROWS_MAX;
 
 function chunkArray<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -88,8 +89,8 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
     PDF_INDEX_PER_PAGE
   );
 
-  // Page 1 is the cover, then index pages, then every group's product pages.
-  let pageCursor = 1 + indexPageCount;
+  // Page 1 = cover, then index pages, then product pages, final page = back cover.
+  let pageCursor = 2 + indexPageCount;
   const indexEntries: (IndexEntry & { chunkIndex: number })[] = [];
   const groupPages: GroupPageEntry[] = [];
 
@@ -117,6 +118,7 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
     pageCursor += pages.length;
   });
 
+  // Include the closing back cover page
   const totalPages = pageCursor;
   const subtitle =
     [scopeLabel, selectedGroup, selectedFamily, query.trim() ? `بحث: ${query.trim()}` : '']
@@ -125,13 +127,18 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
 
   return (
     <div className="pdf-export-root" dir="rtl">
-      {/* ===== Cover Page ===== */}
+      {/* ===== 1. Cover Page ===== */}
       <section className="pdf-page pdf-cover tabular-nums">
         <div className="pdf-cover-top">
+          <div className="pdf-cover-frame" aria-hidden="true">
+            <span className="pdf-corner pdf-corner-tr" />
+            <span className="pdf-corner pdf-corner-tl" />
+            <span className="pdf-corner pdf-corner-br" />
+            <span className="pdf-corner pdf-corner-bl" />
+          </div>
           <div className="pdf-cover-decor pdf-cover-decor-a" aria-hidden="true" />
           <div className="pdf-cover-decor pdf-cover-decor-b" aria-hidden="true" />
           <div className="pdf-cover-decor pdf-cover-decor-c" aria-hidden="true" />
-          <div className="pdf-cover-decor-line" aria-hidden="true" />
 
           <div className="pdf-cover-top-row">
             <div className="pdf-cover-brand">
@@ -147,9 +154,13 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
           </div>
 
           <div className="pdf-cover-title-block">
-            <span className="pdf-cover-eyebrow">إصدار رسمي · أسعار محدّثة</span>
+            <span className="pdf-cover-eyebrow">الإصدار المعتمد · أسعار محدّثة</span>
             <h1 className="pdf-cover-title">كتالوج المنتجات</h1>
-            <div className="pdf-cover-title-rule" aria-hidden="true" />
+            <div className="pdf-ornament-rule" aria-hidden="true">
+              <span className="pdf-ornament-bar" />
+              <span className="pdf-ornament-diamond" />
+              <span className="pdf-ornament-bar pdf-ornament-bar-short" />
+            </div>
             <p className="pdf-cover-subtitle">{subtitle}</p>
           </div>
         </div>
@@ -157,20 +168,23 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
         <div className="pdf-cover-gold-bar" aria-hidden="true" />
 
         <div className="pdf-cover-bottom">
-          <div className="pdf-cover-illustration-wrap">
+          <div className="pdf-cover-illustration-card">
             <CoverIllustration className="pdf-cover-illustration" />
           </div>
 
           <div className="pdf-cover-stats">
             <div className="pdf-cover-stat pdf-cover-stat-emerald">
+              <span className="pdf-cover-stat-line" aria-hidden="true" />
               <strong>{products.length}</strong>
               <span>صنف</span>
             </div>
             <div className="pdf-cover-stat pdf-cover-stat-teal">
+              <span className="pdf-cover-stat-line" aria-hidden="true" />
               <strong>{groups.length}</strong>
               <span>مجموعة</span>
             </div>
             <div className="pdf-cover-stat pdf-cover-stat-gold">
+              <span className="pdf-cover-stat-line" aria-hidden="true" />
               <strong>{totalPages}</strong>
               <span>صفحة</span>
             </div>
@@ -184,34 +198,48 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
         </div>
       </section>
 
-      {/* ===== Index Pages ===== */}
+      {/* ===== 2. Balanced Magazine Index Pages ===== */}
       {indexChunks.map((chunk, chunkIndex) => {
-        const columns = chunk.length <= PDF_INDEX_ROWS ? 1 : PDF_INDEX_COLUMNS;
+        const columns = chunk.length <= 10 ? 1 : PDF_INDEX_COLUMNS;
         const rows = Math.max(1, Math.ceil(chunk.length / columns));
+        const rowHeightMm =
+          columns === 1
+            ? Math.min(14.5, Math.max(11.4, Math.floor((148 / rows) * 10) / 10))
+            : Math.min(15.2, Math.max(11.6, Math.floor((148 / rows) * 10) / 10));
+
         return (
           <section className="pdf-page pdf-content-page tabular-nums" key={`index-${chunkIndex}`}>
             <header className="pdf-banner">
+              <div className="pdf-banner-arc" aria-hidden="true" />
               <div className="pdf-banner-main">
                 <div className="pdf-banner-text">
                   <span className="pdf-banner-kicker">
-                    {chunkIndex === 0 ? 'دليل سريع للمجموعات' : 'تابع دليل المجموعات'}
+                    {chunkIndex === 0 ? 'محتويات الإصدار' : 'تابع محتويات الإصدار'}
                   </span>
                   <h2 className="pdf-banner-title">
-                    {chunkIndex === 0 ? 'فهرس الكتالوج' : 'فهرس الكتالوج (تابع)'}
+                    {chunkIndex === 0 ? 'فهرس المجموعات' : 'فهرس المجموعات (تابع)'}
                   </h2>
                 </div>
-                <span className="pdf-banner-logo-wrap">
-                  <img src="/logo.png" alt="" className="pdf-banner-logo" />
-                </span>
+                <div className="pdf-banner-side">
+                  <span className="pdf-banner-count">{groups.length} مجموعة</span>
+                  <span className="pdf-banner-logo-wrap">
+                    <img src="/logo.png" alt="" className="pdf-banner-logo" />
+                  </span>
+                </div>
               </div>
               <div className="pdf-banner-gold" aria-hidden="true" />
             </header>
+
+            <div className="pdf-index-intro">
+              <span>توزيع الأصناف على صفحات الكتالوج</span>
+              <span className="pdf-index-intro-total">{products.length} صنف</span>
+            </div>
 
             <div
               className="pdf-index-grid"
               style={{
                 gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
-                gridTemplateRows: `repeat(${rows}, 10.6mm)`,
+                gridTemplateRows: `repeat(${rows}, ${rowHeightMm}mm)`,
               }}
             >
               {indexEntries
@@ -222,7 +250,10 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
                     <div
                       className="pdf-index-row"
                       key={entry.group}
-                      style={{ borderColor: theme.border }}
+                      style={{
+                        borderColor: theme.border,
+                        borderRightColor: theme.primary,
+                      }}
                     >
                       <span
                         className="pdf-index-num"
@@ -232,11 +263,21 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
                       </span>
                       <div className="pdf-index-text">
                         <span className="pdf-index-label">{entry.group}</span>
-                        <span className="pdf-index-count">{entry.count} صنف</span>
+                        <span className="pdf-index-count">
+                          <span
+                            className="pdf-index-dot"
+                            style={{ backgroundColor: theme.accent }}
+                            aria-hidden="true"
+                          />
+                          {entry.count} صنف
+                        </span>
                       </div>
                       <span
                         className="pdf-index-page"
-                        style={{ backgroundColor: theme.primary, color: '#FFFFFF' }}
+                        style={{
+                          background: `linear-gradient(135deg, ${theme.deep} 0%, ${theme.primary} 100%)`,
+                          color: '#FFFFFF',
+                        }}
                       >
                         {entry.startPage}
                       </span>
@@ -247,7 +288,8 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
 
             <footer className="pdf-page-footer">
               <span className="pdf-footer-meta">
-                {companyName} · الأسعار بالجنيه المصري
+                <span className="pdf-footer-dot" aria-hidden="true" />
+                <span>{companyName} · الأسعار بالجنيه المصري</span>
               </span>
               <span className="pdf-footer-page">
                 {chunkIndex + 2} / {totalPages}
@@ -257,7 +299,7 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
         );
       })}
 
-      {/* ===== Product Pages ===== */}
+      {/* ===== 3. Product Pages (2 columns x 3 rows) ===== */}
       {groupPages.map((page) => {
         const theme = GROUP_THEMES[page.groupIndex % GROUP_THEMES.length];
         return (
@@ -271,12 +313,14 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
                 background: `linear-gradient(125deg, ${theme.deep} 0%, ${theme.primary} 100%)`,
               }}
             >
+              <div className="pdf-banner-arc" aria-hidden="true" />
               <div className="pdf-banner-main">
                 <div className="pdf-banner-text">
                   <span className="pdf-banner-kicker">
-                    المجموعة {page.groupIndex + 1} من {groups.length}
+                    القسم {String(page.groupIndex + 1).padStart(2, '0')} من{' '}
+                    {String(groups.length).padStart(2, '0')}
                     {page.pagesCount > 1
-                      ? ` · جزء ${page.pageIndex + 1}/${page.pagesCount}`
+                      ? ` · صفحة ${page.pageIndex + 1} / ${page.pagesCount}`
                       : ''}
                   </span>
                   <h2 className="pdf-banner-title">{page.group}</h2>
@@ -284,7 +328,7 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
                 <div className="pdf-banner-side">
                   <span
                     className="pdf-banner-count"
-                    style={{ borderColor: `${theme.accent}99` }}
+                    style={{ borderColor: `${theme.accent}B0` }}
                   >
                     {page.groupItemCount} صنف
                   </span>
@@ -295,7 +339,9 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
               </div>
               <div
                 className="pdf-banner-gold"
-                style={{ backgroundColor: theme.accent }}
+                style={{
+                  background: `linear-gradient(90deg, #B98E3F 0%, ${theme.accent} 50%, #B98E3F 100%)`,
+                }}
                 aria-hidden="true"
               />
             </header>
@@ -311,7 +357,9 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
                   >
                     <div
                       className="pdf-card-accent"
-                      style={{ backgroundColor: theme.primary }}
+                      style={{
+                        background: `linear-gradient(90deg, ${theme.accent} 0%, ${theme.primary} 55%, ${theme.deep} 100%)`,
+                      }}
                       aria-hidden="true"
                     />
 
@@ -323,7 +371,7 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
                         imageId={product.imageId}
                         productCode={product.code}
                         alt={product.displayName || product.name}
-                        size={800}
+                        size={400}
                         variant="print"
                         fixedFrame
                         eager
@@ -336,7 +384,12 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
                           className="pdf-card-family"
                           style={{ color: theme.primary }}
                         >
-                          {product.family}
+                          <span
+                            className="pdf-card-family-dot"
+                            style={{ backgroundColor: theme.accent }}
+                            aria-hidden="true"
+                          />
+                          <span className="pdf-card-family-text">{product.family}</span>
                         </span>
                       )}
                       <h3 className="pdf-card-name">
@@ -344,7 +397,10 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
                       </h3>
                       <div
                         className="pdf-card-meta"
-                        style={{ backgroundColor: theme.soft }}
+                        style={{
+                          backgroundColor: theme.soft,
+                          borderColor: theme.border,
+                        }}
                       >
                         <span className="pdf-card-meta-item">
                           <span className="pdf-card-meta-label">كود</span>
@@ -363,18 +419,13 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
                       className="pdf-card-price-bar"
                       style={{
                         background: `linear-gradient(90deg, ${theme.deep} 0%, ${theme.primary} 100%)`,
+                        borderTopColor: `${theme.accent}AA`,
                       }}
                     >
-                      <span className="pdf-card-price-label">سعر البيع</span>
+                      <span className="pdf-card-price-label">السعر</span>
                       <span className="pdf-card-price-value">
                         <bdi dir="ltr">{numericPrice}</bdi>
-                        <span
-                          className="pdf-price-unit"
-                          style={{ color: '#F0D594' }}
-                        >
-                          {' '}
-                          ج.م
-                        </span>
+                        <span className="pdf-price-unit"> ج.م</span>
                       </span>
                     </div>
                   </article>
@@ -384,11 +435,20 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
 
             <footer className="pdf-page-footer">
               <span className="pdf-footer-meta">
-                {companyName} · الأسعار بتاريخ {printDate}
+                <span
+                  className="pdf-footer-dot"
+                  style={{ backgroundColor: theme.accent }}
+                  aria-hidden="true"
+                />
+                <span>
+                  {companyName} · {printDate}
+                </span>
               </span>
               <span
                 className="pdf-footer-page"
-                style={{ backgroundColor: theme.primary }}
+                style={{
+                  background: `linear-gradient(135deg, ${theme.deep} 0%, ${theme.primary} 100%)`,
+                }}
               >
                 {page.pageNumber} / {totalPages}
               </span>
@@ -396,6 +456,62 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
           </section>
         );
       })}
+
+      {/* ===== 4. Closing Back Cover ===== */}
+      <section className="pdf-page pdf-back-cover tabular-nums">
+        <div className="pdf-back-frame" aria-hidden="true">
+          <span className="pdf-corner pdf-corner-tr" />
+          <span className="pdf-corner pdf-corner-tl" />
+          <span className="pdf-corner pdf-corner-br" />
+          <span className="pdf-corner pdf-corner-bl" />
+        </div>
+        <div className="pdf-back-decor-a" aria-hidden="true" />
+        <div className="pdf-back-decor-b" aria-hidden="true" />
+
+        <div className="pdf-back-content">
+          <div className="pdf-back-logo-ring">
+            <div className="pdf-back-logo-tile">
+              <img src="/logo.png" alt="" className="pdf-back-logo" />
+            </div>
+          </div>
+
+          <div className="pdf-back-text">
+            <span className="pdf-back-kicker">دليل المبيعات والمنتجات</span>
+            <h2 className="pdf-back-title">{companyName}</h2>
+            <div className="pdf-ornament-rule pdf-ornament-center" aria-hidden="true">
+              <span className="pdf-ornament-bar" />
+              <span className="pdf-ornament-diamond" />
+              <span className="pdf-ornament-bar" />
+            </div>
+            <p className="pdf-back-note">
+              جميع الأسعار المعروضة بالجنيه المصري وقابلة للتحديث وفق آخر قائمة أسعار معتمدة.
+            </p>
+          </div>
+
+          <div className="pdf-back-summary">
+            <div className="pdf-back-summary-item">
+              <strong>{products.length}</strong>
+              <span>صنف مصوّر</span>
+            </div>
+            <span className="pdf-back-summary-sep" aria-hidden="true" />
+            <div className="pdf-back-summary-item">
+              <strong>{groups.length}</strong>
+              <span>مجموعة</span>
+            </div>
+            <span className="pdf-back-summary-sep" aria-hidden="true" />
+            <div className="pdf-back-summary-item">
+              <strong>{totalPages}</strong>
+              <span>صفحة</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="pdf-back-footer">
+          <span>إصدار {monthYear}</span>
+          <span className="pdf-cover-footer-dot" aria-hidden="true" />
+          <span>{printDate}</span>
+        </div>
+      </section>
     </div>
   );
 };

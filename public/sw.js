@@ -1,4 +1,8 @@
-const SHELL_CACHE = 'dream-catalog-shell-v4';
+const SHELL_CACHE = 'dream-catalog-shell-v6';
+const IMAGE_CACHE = 'dream-catalog-images-v1';
+const FONT_CACHE = 'dream-catalog-fonts-v1';
+const KEEP_CACHES = new Set([SHELL_CACHE, IMAGE_CACHE, FONT_CACHE]);
+const MAX_IMAGE_ENTRIES = 700;
 
 const OFFLINE_HTML = `<!doctype html>
 <html lang="ar" dir="rtl">
@@ -17,11 +21,78 @@ const OFFLINE_HTML = `<!doctype html>
 <body>
   <div class="card">
     <h1>لا يوجد اتصال بالإنترنت</h1>
-    <p>تعذر فتح الكتالوج الآن. تحقق من اتصال الإنترنت ثم أعد المحاولة.</p>
+    <p>افتح التطبيق مرة واحدة أثناء الاتصال ليُحفظ تلقائياً للعمل أوفلاين.</p>
     <button onclick="location.reload()">إعادة المحاولة</button>
   </div>
 </body>
 </html>`;
+
+function extractImageId(url) {
+  try {
+    if (url.pathname === '/api/image' || url.hostname === 'drive.google.com') {
+      const id = url.searchParams.get('id');
+      return id && /^[a-zA-Z0-9_-]{10,}$/.test(id) ? id : null;
+    }
+    if (url.hostname.endsWith('googleusercontent.com')) {
+      const m = url.pathname.match(/\/d\/([a-zA-Z0-9_-]{10,})/);
+      return m ? m[1] : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function trimImageCache(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length <= MAX_IMAGE_ENTRIES) return;
+    const removeCount = keys.length - MAX_IMAGE_ENTRIES;
+    await Promise.all(keys.slice(0, removeCount).map((k) => cache.delete(k)));
+  } catch {
+    // Ignore quota/trim errors
+  }
+}
+
+async function findFallbackImageById(cache, driveId) {
+  if (!driveId) return null;
+  try {
+    const proxied400 = await cache.match(`/api/image?id=${encodeURIComponent(driveId)}&sz=400`);
+    if (proxied400) return proxied400;
+    const proxied800 = await cache.match(`/api/image?id=${encodeURIComponent(driveId)}&sz=800`);
+    if (proxied800) return proxied800;
+    const keys = await cache.keys();
+    for (const req of keys) {
+      if (req.url.includes(driveId)) {
+        const hit = await cache.match(req);
+        if (hit) return hit;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isCacheableImageRequest(url) {
+  if (url.origin === self.location.origin && url.pathname === '/api/image') {
+    return true;
+  }
+  if (url.hostname === 'drive.google.com' && url.pathname === '/thumbnail') {
+    return true;
+  }
+  if (url.hostname.endsWith('googleusercontent.com') && url.pathname.startsWith('/d/')) {
+    return true;
+  }
+  return false;
+}
+
+function isGoogleFontRequest(url) {
+  return (
+    url.hostname === 'fonts.googleapis.com' ||
+    url.hostname === 'fonts.gstatic.com'
+  );
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -48,7 +119,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((keys) =>
       Promise.all(
         keys
-          .filter((key) => key !== SHELL_CACHE)
+          .filter((key) => !KEEP_CACHES.has(key))
           .map((key) => caches.delete(key))
       )
     )
@@ -67,17 +138,72 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Always fetch API/prices and external resources directly from network (never cache)
-  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
-    return;
-  }
-
   // Never cache raw uploaded spreadsheet assets
   if (url.pathname.toLowerCase().startsWith('/assets/aistudio')) {
     return;
   }
 
-  // App shell HTML navigation: network-first, always resolving to a valid Response
+  // 1. Product images (/api/image + Google Drive thumbnails): cache-first with Drive ID fallback
+  if (isCacheableImageRequest(url)) {
+    const driveId = extractImageId(url);
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(IMAGE_CACHE);
+        const exact = await cache.match(request);
+        if (exact) return exact;
+
+        try {
+          const response = await fetch(request);
+          if (response && (response.ok || response.type === 'opaque')) {
+            cache
+              .put(request, response.clone())
+              .then(() => trimImageCache(cache))
+              .catch(() => undefined);
+          }
+          return response;
+        } catch {
+          const fallback = await findFallbackImageById(cache, driveId);
+          if (fallback) return fallback;
+          return new Response('', {
+            status: 504,
+            statusText: 'Offline Image Unavailable',
+          });
+        }
+      })()
+    );
+    return;
+  }
+
+  // 2. Google Fonts: cache-first so Arabic typography renders cleanly offline
+  if (isGoogleFontRequest(url)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(FONT_CACHE);
+        const cached = await cache.match(request);
+        if (cached) return cached;
+        try {
+          const response = await fetch(request);
+          if (response && (response.ok || response.type === 'opaque')) {
+            cache.put(request, response.clone()).catch(() => undefined);
+          }
+          return response;
+        } catch {
+          return new Response('', {
+            status: 504,
+            statusText: 'Font Unavailable Offline',
+          });
+        }
+      })()
+    );
+    return;
+  }
+
+  // 3. Always send other API calls and external URLs straight to network
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
+    return;
+  }
+
+  // 4. App shell HTML navigation: network-first, falling back to cached app shell
   if (request.mode === 'navigate') {
     event.respondWith(
       (async () => {
@@ -102,24 +228,31 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Static app shell files (JS/CSS/icons/manifest): network-first, always resolving to a valid Response
+  // 5. Same-origin static assets (JS/CSS/icons/manifest): stale-while-revalidate for instant offline open
   event.respondWith(
     (async () => {
-      try {
-        const response = await fetch(request);
-        if (response && response.ok) {
-          const cache = await caches.open(SHELL_CACHE);
-          cache.put(request, response.clone()).catch(() => undefined);
-        }
-        return response;
-      } catch {
-        const cached = await caches.match(request);
-        if (cached) return cached;
-        return new Response('', {
-          status: 504,
-          statusText: 'Gateway Timeout',
-        });
+      const cache = await caches.open(SHELL_CACHE);
+      const cached = await cache.match(request);
+      const networkFetch = fetch(request)
+        .then((response) => {
+          if (response && response.ok) {
+            cache.put(request, response.clone()).catch(() => undefined);
+          }
+          return response;
+        })
+        .catch(() => null);
+
+      if (cached) {
+        event.waitUntil(networkFetch);
+        return cached;
       }
+
+      const fresh = await networkFetch;
+      if (fresh) return fresh;
+      return new Response('', {
+        status: 504,
+        statusText: 'Gateway Timeout',
+      });
     })()
   );
 });

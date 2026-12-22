@@ -14,6 +14,8 @@ import {
   Layers,
   ChevronLeft,
   Settings2,
+  CloudDownload,
+  CheckCircle2,
 } from 'lucide-react';
 import type {
   CatalogResponse,
@@ -37,9 +39,16 @@ import {
 } from './lib/search.ts';
 import { formatPriceEgp, normalizeModelKey, toLatinDigits } from './lib/text.ts';
 import {
+  cacheCatalogImagesOffline,
   clearOfflineCatalog,
+  getOfflineCachedImageCount,
+  readOfflineCatalog,
+  readOfflineConfig,
+  saveOfflineCatalog,
+  saveOfflineConfig,
   useOnlineStatus,
   usePWAInstall,
+  type OfflineSaveProgress,
 } from './lib/offlineCache.ts';
 import { AccessGate } from './components/AccessGate.tsx';
 import { ProductImage } from './components/ProductImage.tsx';
@@ -166,8 +175,20 @@ export default function App() {
     total: 0,
   });
 
+  // Offline saving state
+  const [isUsingOffline, setIsUsingOffline] = useState(false);
+  const [isSavingOffline, setIsSavingOffline] = useState(false);
+  const [offlineCachedCount, setOfflineCachedCount] = useState(0);
+  const [offlineProgress, setOfflineProgress] = useState<OfflineSaveProgress>({
+    loaded: 0,
+    total: 0,
+    failed: 0,
+  });
+
   const gridTopRef = useRef<HTMLElement>(null);
   const pdfHostRef = useRef<HTMLDivElement>(null);
+  const pdfAbortRef = useRef<AbortController | null>(null);
+  const offlineAbortRef = useRef<AbortController | null>(null);
   const filtersInitRef = useRef(false);
   const catalogLoadInFlightRef = useRef(false);
 
@@ -237,14 +258,21 @@ export default function App() {
 
   const loadConfig = useCallback(async () => {
     setConfigError(null);
-    clearOfflineCatalog();
     try {
       const res = await fetch('/api/config', { cache: 'no-store' });
       if (!res.ok) throw new Error('تعذر الاتصال بخادم الكتالوج.');
       const data = (await res.json()) as PublicConfigResponse;
+      saveOfflineConfig(data);
       setConfig(data);
+      setIsUsingOffline(false);
     } catch {
-      setConfigError('تعذر الاتصال بالخادم. تحقق من اتصال الإنترنت وحاول مرة أخرى.');
+      const offlineConfig = readOfflineConfig();
+      if (offlineConfig) {
+        setConfig(offlineConfig);
+        setIsUsingOffline(true);
+      } else {
+        setConfigError('تعذر الاتصال بالخادم. تحقق من اتصال الإنترنت وحاول مرة أخرى.');
+      }
     }
   }, []);
 
@@ -258,6 +286,8 @@ export default function App() {
       const res = await fetch(endpoint, { cache: 'no-store' });
       if (res.status === 401) {
         clearOfflineCatalog();
+        setOfflineCachedCount(0);
+        setIsUsingOffline(false);
         setRawProducts([]);
         setCatalogStale(false);
         setConfig((prev) =>
@@ -267,8 +297,6 @@ export default function App() {
       }
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setRawProducts([]);
-        setCatalogStale(false);
         throw new Error(
           body.error || 'تعذر تحميل بيانات الكتالوج حالياً. يرجى المحاولة مرة أخرى.'
         );
@@ -278,11 +306,14 @@ export default function App() {
         setRawProducts([]);
         setCatalogStale(false);
         setSheetUnconfigured(true);
+        setIsUsingOffline(false);
         setConfig((prev) =>
           prev ? { ...prev, sheetConfigured: false, companyName: data.companyName } : prev
         );
         return;
       }
+      saveOfflineCatalog(data);
+      setIsUsingOffline(false);
       setSheetUnconfigured(false);
       setRawProducts(data.products);
       setCatalogStale(Boolean(data.stale));
@@ -292,13 +323,28 @@ export default function App() {
         prev ? { ...prev, sheetConfigured: true, companyName: data.companyName } : prev
       );
     } catch (err) {
-      setRawProducts([]);
-      setCatalogStale(false);
-      setCatalogError(
-        err instanceof Error && err.message
-          ? err.message
-          : 'تعذر تحميل بيانات الكتالوج حالياً. يرجى المحاولة مرة أخرى.'
-      );
+      const offlineCatalog = readOfflineCatalog();
+      if (offlineCatalog && !forceRefresh) {
+        setSheetUnconfigured(false);
+        setRawProducts(offlineCatalog.products);
+        setCatalogStale(true);
+        setIsUsingOffline(true);
+        setLoadedCodes(new Set());
+        setFailedCodes(new Set());
+        setConfig((prev) =>
+          prev
+            ? { ...prev, sheetConfigured: true, companyName: offlineCatalog.companyName }
+            : prev
+        );
+      } else {
+        setRawProducts([]);
+        setCatalogStale(false);
+        setCatalogError(
+          err instanceof Error && err.message
+            ? err.message
+            : 'تعذر تحميل بيانات الكتالوج حالياً. يرجى المحاولة مرة أخرى.'
+        );
+      }
     } finally {
       catalogLoadInFlightRef.current = false;
       setIsLoadingCatalog(false);
@@ -690,9 +736,54 @@ export default function App() {
     }
   };
 
+  useEffect(() => {
+    if (rawProducts.length === 0) return;
+    let cancelled = false;
+    getOfflineCachedImageCount()
+      .then((count) => {
+        if (!cancelled) setOfflineCachedCount(count);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [rawProducts.length]);
+
+  const startOfflineSave = useCallback(async () => {
+    if (isSavingOffline || rawProducts.length === 0 || !isOnline) return;
+    const controller = new AbortController();
+    offlineAbortRef.current = controller;
+    setIsSavingOffline(true);
+    setOfflineProgress({ loaded: 0, total: rawProducts.length, failed: 0 });
+    try {
+      saveOfflineCatalog({
+        companyName: config?.companyName || 'شركة دريم للتجارة والتوزيع',
+        lastUpdated: new Date().toISOString(),
+        products: rawProducts,
+      });
+      if (config) saveOfflineConfig(config);
+      await cacheCatalogImagesOffline(
+        rawProducts,
+        (progress) => setOfflineProgress(progress),
+        controller.signal
+      );
+      const count = await getOfflineCachedImageCount();
+      setOfflineCachedCount(count);
+    } finally {
+      offlineAbortRef.current = null;
+      setIsSavingOffline(false);
+    }
+  }, [config, isOnline, isSavingOffline, rawProducts]);
+
+  const cancelOfflineSave = useCallback(() => {
+    offlineAbortRef.current?.abort();
+  }, []);
+
   // Direct PDF download (no print dialog): render pages off-screen, then save a real PDF file
   const startPdfExport = useCallback(async () => {
     if (isPreparingPdf || filteredProducts.length === 0) return;
+    const controller = new AbortController();
+    pdfAbortRef.current = controller;
     setPdfError(null);
     setPdfStage('images');
     setPdfProgress({ loaded: 0, total: 0 });
@@ -705,36 +796,52 @@ export default function App() {
       const host = pdfHostRef.current;
       if (!host) throw new Error('PDF host is not mounted');
 
+      // Use sz=400 thumbnails matching PrintCatalog & offline cache (~3.4x smaller & faster)
       const uniqueUrls = Array.from(
         new Set(
           filteredProducts
-            .map((p) => getProxiedImageUrl(p.imageId, 800))
+            .map((p) => getProxiedImageUrl(p.imageId, 400))
             .filter((u): u is string => Boolean(u))
         )
       );
       setPdfProgress({ loaded: 0, total: uniqueUrls.length });
-      await preloadPdfImages(uniqueUrls, (progress) => setPdfProgress(progress));
+      await preloadPdfImages(
+        uniqueUrls,
+        (progress) => setPdfProgress(progress),
+        controller.signal
+      );
       if (document.fonts?.ready) {
         await document.fonts.ready;
       }
-      await waitForElementImages(host);
+      await waitForElementImages(host, 5_000, controller.signal);
 
       const pageCount = host.querySelectorAll('.pdf-page').length;
       setPdfStage('pages');
       setPdfProgress({ loaded: 0, total: pageCount });
 
       const filename = buildPdfFilename('Dream-Catalog');
-      await exportElementPagesToPdf(host, filename, (progress) =>
-        setPdfProgress(progress)
+      await exportElementPagesToPdf(
+        host,
+        filename,
+        (progress) => setPdfProgress(progress),
+        controller.signal
       );
     } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
       console.error('PDF export failed:', err);
       setPdfError('تعذر إنشاء ملف PDF. تحقق من الاتصال وحاول مرة أخرى.');
     } finally {
+      pdfAbortRef.current = null;
       setIsPreparingPdf(false);
       setShowPdfLayout(false);
     }
   }, [filteredProducts, isPreparingPdf]);
+
+  const cancelPdfExport = useCallback(() => {
+    pdfAbortRef.current?.abort();
+  }, []);
 
   // Dev-only image crop audit page (blocked in production)
   if (import.meta.env.DEV && pathname === '/dev/images') {
@@ -1362,7 +1469,35 @@ export default function App() {
             <span>الأسعار بالجنيه المصري</span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {rawProducts.length > 0 && (
+              <button
+                type="button"
+                onClick={startOfflineSave}
+                disabled={isSavingOffline || !isOnline}
+                title="حفظ الكتالوج والصور للعمل بدون إنترنت"
+                className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-[10px] border font-medium transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                  offlineCachedCount >= rawProducts.length
+                    ? 'bg-[#EDF5F0] border-[#BBD6C7] text-[#1F4D3F]'
+                    : 'bg-white border-[var(--border)] text-[var(--text)] hover:border-[#1F4D3F]/40'
+                }`}
+              >
+                {isSavingOffline ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#1F4D3F]" />
+                ) : offlineCachedCount >= rawProducts.length ? (
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#1F4D3F]" />
+                ) : (
+                  <CloudDownload className="w-3.5 h-3.5 text-[#1F4D3F]" />
+                )}
+                <span>
+                  {offlineCachedCount >= rawProducts.length
+                    ? `متاح أوفلاين (${offlineCachedCount})`
+                    : isUsingOffline
+                      ? 'وضع أوفلاين'
+                      : 'حفظ أوفلاين'}
+                </span>
+              </button>
+            )}
             {!isInstalled && (
               <button
                 type="button"
@@ -1433,6 +1568,45 @@ export default function App() {
         availablePriceBounds={availablePriceBounds}
       />
 
+      {/* Offline image download progress overlay */}
+      {isSavingOffline && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F2421]/55 p-4">
+          <div className="w-full max-w-[360px] bg-[var(--surface)] border border-[var(--border)] rounded-[18px] p-6 text-center shadow-[0_24px_60px_-24px_rgba(0,0,0,0.5)]">
+            <div className="w-12 h-12 rounded-full bg-[#F1F6F3] flex items-center justify-center mx-auto mb-3.5">
+              <CloudDownload className="w-6 h-6 text-[var(--accent)]" />
+            </div>
+            <p className="text-[16px] font-bold text-[var(--text)] mb-1">
+              جاري حفظ الكتالوج أوفلاين...
+            </p>
+            <p className="text-[13px] text-[var(--muted)] mb-4 leading-relaxed">
+              نحفظ الصور بحجم خفيف حتى يفتح الكتالوج ويُصدر PDF بسرعة بدون إنترنت.
+            </p>
+            <p className="text-[14px] text-[var(--muted)] tabular-nums mb-3">
+              {offlineProgress.loaded} / {offlineProgress.total}
+            </p>
+            <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden mb-4">
+              <div
+                className="h-full bg-[var(--accent)] rounded-full transition-all duration-150"
+                style={{
+                  width: `${
+                    offlineProgress.total > 0
+                      ? Math.round((offlineProgress.loaded / offlineProgress.total) * 100)
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={cancelOfflineSave}
+              className="min-h-[40px] px-5 rounded-[11px] border border-[var(--border)] bg-white text-[14px] font-medium text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+            >
+              إلغاء
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Direct PDF export progress / error overlay */}
       {isPreparingPdf && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F2421]/55 p-4">
@@ -1445,15 +1619,20 @@ export default function App() {
                 ? 'جاري تجهيز صور الكتالوج...'
                 : 'جاري إنشاء ملف PDF...'}
             </p>
-            <p className="text-[13px] text-[var(--muted)] mb-4 leading-relaxed">
+            <p className="text-[13px] text-[var(--muted)] mb-2 leading-relaxed">
               {pdfStage === 'images'
                 ? 'نحمّل صور المنتجات أولاً لضمان ظهورها كاملة في الملف.'
                 : 'نحوّل صفحات الكتالوج إلى ملف PDF جاهز للتحميل مباشرة.'}
             </p>
+            {filteredProducts.length > 60 && (
+              <p className="text-[12px] text-[#7A5E1E] bg-[#FBF4E2] border border-[#EED9A5] rounded-[10px] px-3 py-1.5 mb-3">
+                العدد كبير ({filteredProducts.length} صنف) — لتحميل أسرع تقدر تختار مجموعة واحدة قبل تحميل PDF.
+              </p>
+            )}
             <p className="text-[14px] text-[var(--muted)] tabular-nums mb-3">
               {pdfProgress.loaded} / {pdfProgress.total}
             </p>
-            <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden">
+            <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden mb-4">
               <div
                 className="h-full bg-[var(--accent)] rounded-full transition-all duration-150"
                 style={{
@@ -1465,6 +1644,13 @@ export default function App() {
                 }}
               />
             </div>
+            <button
+              type="button"
+              onClick={cancelPdfExport}
+              className="min-h-[40px] px-5 rounded-[11px] border border-[var(--border)] bg-white text-[14px] font-medium text-[var(--muted)] hover:text-[var(--text)] cursor-pointer"
+            >
+              إلغاء
+            </button>
           </div>
         </div>
       )}
