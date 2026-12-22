@@ -25,12 +25,9 @@ import type {
   SearchScope,
   SortOption,
 } from './types/catalog.ts';
-import { getProxiedImageUrl } from './lib/drive.ts';
 import {
   buildPdfFilename,
-  exportElementPagesToPdf,
-  preloadPdfImages,
-  waitForElementImages,
+  exportCatalogToPdf,
 } from './lib/pdfExport.ts';
 import {
   buildSearchIndex,
@@ -59,7 +56,6 @@ import {
   FilterControls,
   type FacetOption,
 } from './components/FilterSheet.tsx';
-import { PrintCatalog } from './components/PrintCatalog.tsx';
 import { Pagination } from './components/Pagination.tsx';
 import { InstallPage } from './components/InstallPage.tsx';
 import { GroupCircle } from './components/GroupCircle.tsx';
@@ -167,7 +163,6 @@ export default function App() {
   // Bottom sheet & direct PDF export state
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
   const [isPreparingPdf, setIsPreparingPdf] = useState(false);
-  const [showPdfLayout, setShowPdfLayout] = useState(false);
   const [pdfStage, setPdfStage] = useState<'images' | 'pages'>('images');
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [pdfProgress, setPdfProgress] = useState<{ loaded: number; total: number }>({
@@ -186,7 +181,6 @@ export default function App() {
   });
 
   const gridTopRef = useRef<HTMLElement>(null);
-  const pdfHostRef = useRef<HTMLDivElement>(null);
   const pdfAbortRef = useRef<AbortController | null>(null);
   const offlineAbortRef = useRef<AbortController | null>(null);
   const filtersInitRef = useRef(false);
@@ -779,53 +773,30 @@ export default function App() {
     offlineAbortRef.current?.abort();
   }, []);
 
-  // Direct PDF download (no print dialog): render pages off-screen, then save a real PDF file
+  // Direct PDF download (native Canvas 2D + jsPDF — zero DOM cloning, super fast & offline-ready)
   const startPdfExport = useCallback(async () => {
     if (isPreparingPdf || filteredProducts.length === 0) return;
     const controller = new AbortController();
     pdfAbortRef.current = controller;
     setPdfError(null);
     setPdfStage('images');
-    setPdfProgress({ loaded: 0, total: 0 });
+    setPdfProgress({ loaded: 0, total: filteredProducts.length });
     setIsPreparingPdf(true);
-    setShowPdfLayout(true);
     try {
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      });
-      const host = pdfHostRef.current;
-      if (!host) throw new Error('PDF host is not mounted');
-
-      // Use sz=400 thumbnails matching PrintCatalog & offline cache (~3.4x smaller & faster)
-      const uniqueUrls = Array.from(
-        new Set(
-          filteredProducts
-            .map((p) => getProxiedImageUrl(p.imageId, 400))
-            .filter((u): u is string => Boolean(u))
-        )
-      );
-      setPdfProgress({ loaded: 0, total: uniqueUrls.length });
-      await preloadPdfImages(
-        uniqueUrls,
-        (progress) => setPdfProgress(progress),
-        controller.signal
-      );
-      if (document.fonts?.ready) {
-        await document.fonts.ready;
-      }
-      await waitForElementImages(host, 5_000, controller.signal);
-
-      const pageCount = host.querySelectorAll('.pdf-page').length;
-      setPdfStage('pages');
-      setPdfProgress({ loaded: 0, total: pageCount });
-
       const filename = buildPdfFilename('Dream-Catalog');
-      await exportElementPagesToPdf(
-        host,
+      await exportCatalogToPdf({
+        companyName: 'كتالوج دريم',
+        selectedGroup,
+        selectedFamily,
+        query,
+        monthYear: formatArabicMonthYear(),
+        printDate: formatArabicDate(),
+        products: filteredProducts,
         filename,
-        (progress) => setPdfProgress(progress),
-        controller.signal
-      );
+        onStageChange: setPdfStage,
+        onProgress: setPdfProgress,
+        signal: controller.signal,
+      });
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         return;
@@ -835,9 +806,8 @@ export default function App() {
     } finally {
       pdfAbortRef.current = null;
       setIsPreparingPdf(false);
-      setShowPdfLayout(false);
     }
-  }, [filteredProducts, isPreparingPdf]);
+  }, [filteredProducts, isPreparingPdf, query, selectedFamily, selectedGroup]);
 
   const cancelPdfExport = useCallback(() => {
     pdfAbortRef.current?.abort();
@@ -1520,26 +1490,6 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Off-screen PDF page layout (ALL matching products): cover, index, then product pages */}
-      {showPdfLayout && (
-        <div
-          ref={pdfHostRef}
-          aria-hidden="true"
-          className="fixed left-0 top-0 pointer-events-none select-none"
-          style={{ zIndex: -1, width: '108mm' }}
-        >
-          <PrintCatalog
-            companyName={companyName}
-            selectedGroup={selectedGroup}
-            selectedFamily={selectedFamily}
-            query={query}
-            monthYear={formatArabicMonthYear()}
-            printDate={formatArabicDate()}
-            products={filteredProducts}
-          />
-        </div>
-      )}
-
       {/* Smart Price, Family & Sort Bottom Sheet (mobile) */}
       <FilterBottomSheet
         open={filterSheetOpen}
@@ -1582,9 +1532,16 @@ export default function App() {
               نحفظ الصور بحجم خفيف حتى يفتح الكتالوج ويُصدر PDF بسرعة بدون إنترنت.
             </p>
             <p className="text-[14px] text-[var(--muted)] tabular-nums mb-3">
-              {offlineProgress.loaded} / {offlineProgress.total}
+              <bdi dir="ltr">
+                {offlineProgress.loaded} / {offlineProgress.total}
+              </bdi>
+              {offlineProgress.total > 0 && (
+                <span className="mr-2 font-semibold text-[var(--text)]">
+                  ({Math.round((offlineProgress.loaded / offlineProgress.total) * 100)}%)
+                </span>
+              )}
             </p>
-            <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden mb-4">
+            <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden mb-4" dir="ltr">
               <div
                 className="h-full bg-[var(--accent)] rounded-full transition-all duration-150"
                 style={{
@@ -1630,9 +1587,16 @@ export default function App() {
               </p>
             )}
             <p className="text-[14px] text-[var(--muted)] tabular-nums mb-3">
-              {pdfProgress.loaded} / {pdfProgress.total}
+              <bdi dir="ltr">
+                {pdfProgress.loaded} / {pdfProgress.total}
+              </bdi>
+              {pdfProgress.total > 0 && (
+                <span className="mr-2 font-semibold text-[var(--text)]">
+                  ({Math.round((pdfProgress.loaded / pdfProgress.total) * 100)}%)
+                </span>
+              )}
             </p>
-            <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden mb-4">
+            <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden mb-4" dir="ltr">
               <div
                 className="h-full bg-[var(--accent)] rounded-full transition-all duration-150"
                 style={{
