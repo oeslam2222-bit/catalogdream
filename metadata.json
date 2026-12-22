@@ -1,6 +1,6 @@
 {
-  "name": "كتالوج المندوبين",
-  "description": "كتالوج منتجات تفاعلي بصيغة PDF يتحدث تلقائياً من Google Sheets مع بحث ذكي بالعربية ومدى السعر وإمكانية التصدير للطباعة وواتساب.",
+  "name": "كتالوج دريم",
+  "description": "كتالوج منتجات تفاعلي بصيغة PDF يتحدث تلقائياً من Google Sheets مع بحث ذكي بالعربية ومدى السعر وتحميل مباشر للكتالوج بصيغة PDF وواتساب.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "prompt": ""
 }

@@ -119,7 +119,7 @@ export const FilterControls: React.FC<FilterControlsProps> = ({
                     ? onApplyPricePreset('', '')
                     : onApplyPricePreset(preset.min, preset.max)
                 }
-                className={`min-h-[38px] px-2 rounded-[8px] border text-[12px] tabular-nums transition-colors cursor-pointer ${
+                className={`min-h-[40px] px-2 rounded-[10px] border text-[12.5px] tabular-nums transition-colors cursor-pointer ${
                   active
                     ? 'bg-[var(--accent)] border-[var(--accent)] text-white font-bold'
                     : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:bg-[var(--bg)]'
@@ -252,12 +252,15 @@ export const FilterBottomSheet: React.FC<FilterBottomSheetProps> = ({
       aria-label="التصفية والترتيب"
     >
       <div
-        className="w-full max-h-[88dvh] bg-[var(--surface)] border-t border-[var(--border)] rounded-t-[16px] flex flex-col"
+        className="w-full max-h-[90dvh] bg-[var(--surface)] border-t border-[var(--border)] rounded-t-[22px] flex flex-col shadow-[0_-18px_40px_-24px_rgba(0,0,0,0.45)]"
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-[var(--border)] shrink-0">
-          <h2 className="text-[16px] font-bold text-[var(--text)]">السعر والعائلات والترتيب</h2>
+        <div className="pt-2.5 shrink-0" aria-hidden="true">
+          <span className="block w-10 h-1 rounded-full bg-[var(--border)] mx-auto" />
+        </div>
+        <div className="flex items-center justify-between px-4 sm:px-5 pt-1 pb-3 border-b border-[var(--border)] shrink-0">
+          <h2 className="text-[16.5px] font-bold text-[var(--text)]">السعر والعائلات والترتيب</h2>
           <button
             type="button"
             onClick={onClose}
@@ -268,11 +271,11 @@ export const FilterBottomSheet: React.FC<FilterBottomSheetProps> = ({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-5">
+        <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 sm:py-5">
           <FilterControls {...controlsProps} />
         </div>
 
-        <div className="px-5 py-3.5 border-t border-[var(--border)] bg-[var(--surface)] flex items-center gap-2.5 shrink-0">
+        <div className="px-4 sm:px-5 py-3 border-t border-[var(--border)] bg-[var(--surface)] flex items-center gap-2.5 shrink-0">
           <button
             type="button"
             onClick={() => {

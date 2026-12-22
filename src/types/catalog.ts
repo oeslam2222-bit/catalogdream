@@ -37,8 +37,6 @@ export type SortOption = 'default' | 'price-asc' | 'price-desc' | 'name-asc';
 
 export type SearchScope = 'all' | 'name' | 'code';
 
-export type PdfMode = 'mobile' | 'print';
-
 export interface ParsedSearchQuery {
   raw: string;
   normalizedFull: string;

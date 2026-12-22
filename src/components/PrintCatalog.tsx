@@ -1,14 +1,13 @@
 import React from 'react';
-import type { PdfMode, Product } from '../types/catalog.ts';
+import type { Product } from '../types/catalog.ts';
 import { formatPriceEgp } from '../lib/text.ts';
 import { BdiText } from './BdiText.tsx';
 import { CoverIllustration } from './CoverIllustration.tsx';
 import { ProductImage } from './ProductImage.tsx';
 
 interface PrintCatalogProps {
-  mode: PdfMode;
   companyName: string;
-  hasLogo: boolean;
+  scopeLabel?: string;
   selectedGroup: string;
   selectedFamily: string;
   query: string;
@@ -16,6 +15,25 @@ interface PrintCatalogProps {
   printDate: string;
   products: Product[];
 }
+
+interface IndexEntry {
+  group: string;
+  count: number;
+  startPage: number;
+}
+
+interface GroupPageEntry {
+  group: string;
+  groupIndex: number;
+  pageItems: Product[];
+  pagesCount: number;
+  pageNumber: number;
+}
+
+export const PDF_CARDS_PER_PAGE = 6; // 2 columns x 3 rows
+export const PDF_INDEX_COLUMNS = 2;
+export const PDF_INDEX_ROWS = 13;
+export const PDF_INDEX_PER_PAGE = PDF_INDEX_COLUMNS * PDF_INDEX_ROWS;
 
 function chunkArray<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
@@ -26,9 +44,8 @@ function chunkArray<T>(items: T[], size: number): T[][] {
 }
 
 export const PrintCatalog: React.FC<PrintCatalogProps> = ({
-  mode,
   companyName,
-  hasLogo,
+  scopeLabel,
   selectedGroup,
   selectedFamily,
   query,
@@ -36,9 +53,6 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
   printDate,
   products,
 }) => {
-  const isMobile = mode === 'mobile';
-  const cardsPerPage = isMobile ? 6 : 12; // Mobile: 2x3 (6/page), A4 Print: 3x4 (12/page)
-
   const groupMap = new Map<string, Product[]>();
   for (const product of products) {
     const key = product.group || 'عام';
@@ -47,35 +61,67 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
   }
   const groups = Array.from(groupMap.entries());
 
+  const indexPageCount = Math.max(1, Math.ceil(groups.length / PDF_INDEX_PER_PAGE));
+  const indexChunks = chunkArray(
+    groups.map(([group, items]) => ({ group, count: items.length })),
+    PDF_INDEX_PER_PAGE
+  );
+
+  // Page 1 is the cover, then index pages, then every group's product pages.
+  let pageCursor = 1 + indexPageCount;
+  const indexEntries: (IndexEntry & { chunkIndex: number })[] = [];
+  const groupPages: GroupPageEntry[] = [];
+
+  groups.forEach(([groupName, items], groupIndex) => {
+    const pages = chunkArray(items, PDF_CARDS_PER_PAGE);
+    indexEntries.push({
+      group: groupName,
+      count: items.length,
+      startPage: pageCursor,
+      chunkIndex: Math.floor(groupIndex / PDF_INDEX_PER_PAGE),
+    });
+    pages.forEach((pageItems, pageIndex) => {
+      groupPages.push({
+        group: groupName,
+        groupIndex,
+        pageItems,
+        pagesCount: pages.length,
+        pageNumber: pageCursor + pageIndex,
+      });
+    });
+    pageCursor += pages.length;
+  });
+
+  const totalPages = pageCursor;
   const subtitle =
-    [selectedGroup, selectedFamily, query.trim() ? `بحث: ${query.trim()}` : '']
+    [scopeLabel, selectedGroup, selectedFamily, query.trim() ? `بحث: ${query.trim()}` : '']
       .filter(Boolean)
-      .join(' · ') || 'كتالوج أدوات المطبخ والأجهزة المنزلية';
+      .join(' · ') || 'أدوات المطبخ والتقديم بأسعار محدّثة';
 
   return (
-    <div
-      className={`print-only pdf-root ${isMobile ? 'pdf-mode-mobile' : 'pdf-mode-a4'}`}
-      dir="rtl"
-    >
-      {/* Editorial Cover Page: Top 55% Solid Accent, Lower 45% #FAF8F5 + Original Shelf Illustration */}
-      <section className="pdf-cover">
+    <div className="pdf-export-root" dir="rtl">
+      {/* ===== Cover Page ===== */}
+      <section className="pdf-page pdf-cover tabular-nums">
         <div className="pdf-cover-top">
-          <div className="pdf-cover-top-meta">
+          <div className="pdf-cover-decor pdf-cover-decor-a" aria-hidden="true" />
+          <div className="pdf-cover-decor pdf-cover-decor-b" aria-hidden="true" />
+          <div className="pdf-cover-decor pdf-cover-decor-c" aria-hidden="true" />
+
+          <div className="pdf-cover-top-row">
             <div className="pdf-cover-brand">
-              {hasLogo ? (
-                <img
-                  src="/logo.svg"
-                  alt={companyName}
-                  className="pdf-cover-logo"
-                />
-              ) : (
-                <span>{companyName}</span>
-              )}
+              <span className="pdf-cover-logo-tile">
+                <img src="/logo.png" alt="" className="pdf-cover-logo" />
+              </span>
+              <span className="pdf-cover-brand-text">
+                <span className="pdf-cover-brand-name">{companyName}</span>
+                <span className="pdf-cover-brand-tag">أدوات المطبخ والتقديم</span>
+              </span>
             </div>
-            <span className="pdf-cover-date tabular-nums">{monthYear}</span>
+            <span className="pdf-cover-date">{monthYear}</span>
           </div>
 
           <div className="pdf-cover-title-block">
+            <span className="pdf-cover-eyebrow">إصدار محدّث بأسعار اليوم</span>
             <h1 className="pdf-cover-title">كتالوج المنتجات</h1>
             <p className="pdf-cover-subtitle">{subtitle}</p>
           </div>
@@ -86,92 +132,151 @@ export const PrintCatalog: React.FC<PrintCatalogProps> = ({
             <CoverIllustration className="pdf-cover-illustration" />
           </div>
 
-          <div className="pdf-cover-stats tabular-nums">
-            <div className="pdf-cover-stat-item">
+          <div className="pdf-cover-stats">
+            <div className="pdf-cover-stat">
               <strong>{products.length}</strong>
               <span>صنف</span>
             </div>
             <div className="pdf-cover-stat-divider" />
-            <div className="pdf-cover-stat-item">
+            <div className="pdf-cover-stat">
               <strong>{groups.length}</strong>
               <span>مجموعة</span>
             </div>
             <div className="pdf-cover-stat-divider" />
-            <div className="pdf-cover-currency">الأسعار بالجنيه المصري</div>
+            <div className="pdf-cover-stat">
+              <strong>{totalPages}</strong>
+              <span>صفحة</span>
+            </div>
           </div>
+          <div className="pdf-cover-currency">الأسعار بالجنيه المصري · {printDate}</div>
         </div>
       </section>
 
-      {/* Product Pages: Each group starts on a new page */}
-      {groups.map(([groupName, groupItems]) => {
-        const pages = chunkArray(groupItems, cardsPerPage);
-        return pages.map((pageItems, pageIndex) => (
-          <section
-            key={`${groupName}-p${pageIndex}`}
-            className="pdf-group-page"
-          >
-            {/* Group Header */}
+      {/* ===== Index Pages ===== */}
+      {indexChunks.map((chunk, chunkIndex) => {
+        const columns = chunk.length <= PDF_INDEX_ROWS ? 1 : PDF_INDEX_COLUMNS;
+        const rows = Math.max(1, Math.ceil(chunk.length / columns));
+        return (
+          <section className="pdf-page tabular-nums" key={`index-${chunkIndex}`}>
             <header className="pdf-page-header">
               <div className="pdf-page-header-row">
-                <h2 className="pdf-group-title">{groupName}</h2>
+                <div>
+                  <span className="pdf-page-kicker">
+                    {chunkIndex === 0 ? 'دليل سريع داخل الكتالوج' : 'تابع دليل الكتالوج'}
+                  </span>
+                  <h2 className="pdf-page-title">
+                    {chunkIndex === 0 ? 'الفهرس' : 'الفهرس (تابع)'}
+                  </h2>
+                </div>
                 <span className="pdf-header-company">{companyName}</span>
               </div>
               <div className="pdf-group-rule" />
             </header>
 
-            {/* Product Grid (2x3 mobile / 3x4 A4 print) */}
-            <div className={isMobile ? 'pdf-grid-mobile' : 'pdf-grid-a4'}>
-              {pageItems.map((product) => {
-                const numericPrice = formatPriceEgp(product.price).replace(' ج.م', '');
-                return (
-                  <article key={product.code} className="pdf-card">
-                    <div className="pdf-card-image-wrap">
-                      <ProductImage
-                        imageId={product.imageId}
-                        productCode={product.code}
-                        alt={product.displayName || product.name}
-                        size={800}
-                        variant="print"
-                        eager
-                      />
+            <div
+              className="pdf-index-grid"
+              style={{
+                gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+                gridTemplateRows: `repeat(${rows}, 11.4mm)`,
+              }}
+            >
+              {indexEntries
+                .filter((entry) => entry.chunkIndex === chunkIndex)
+                .map((entry) => (
+                  <div className="pdf-index-row" key={entry.group}>
+                    <span className="pdf-index-dot" aria-hidden="true" />
+                    <div className="pdf-index-text">
+                      <span className="pdf-index-label">{entry.group}</span>
+                      <span className="pdf-index-count">{entry.count} صنف</span>
                     </div>
-
-                    <div className="pdf-card-body">
-                      <h3 className="pdf-card-name">
-                        <BdiText text={product.displayName || product.name} />
-                      </h3>
-
-                      <div className="pdf-card-footer">
-                        <div className="pdf-card-codes tabular-nums">
-                          <bdi dir="ltr">{product.code}</bdi>
-                          {product.model && (
-                            <>
-                              <span className="pdf-code-sep"> · </span>
-                              <bdi dir="ltr">{product.model}</bdi>
-                            </>
-                          )}
-                        </div>
-                        <div className="pdf-card-price tabular-nums">
-                          <bdi dir="ltr">{numericPrice}</bdi>
-                          <span className="pdf-price-unit"> ج.م</span>
-                        </div>
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
+                    <span className="pdf-index-page">{entry.startPage}</span>
+                  </div>
+                ))}
             </div>
 
-            {/* Footer */}
-            <footer className="pdf-page-footer tabular-nums">
-              <span>الأسعار بتاريخ {printDate}</span>
+            <footer className="pdf-page-footer">
+              <span>الأسعار بالجنيه المصري · {printDate}</span>
               <span>
-                {groupName} · {pageIndex + 1}/{pages.length}
+                صفحة {chunkIndex + 2} من {totalPages}
               </span>
             </footer>
           </section>
-        ));
+        );
       })}
+
+      {/* ===== Product Pages ===== */}
+      {groupPages.map((page) => (
+        <section
+          className="pdf-page pdf-group-page tabular-nums"
+          key={`${page.group}-p${page.pageNumber}`}
+        >
+          <header className="pdf-page-header">
+            <div className="pdf-page-header-row">
+              <div>
+                <span className="pdf-page-kicker">
+                  المجموعة {page.groupIndex + 1} من {groups.length}
+                </span>
+                <h2 className="pdf-group-title">{page.group}</h2>
+              </div>
+              <span className="pdf-header-company">{companyName}</span>
+            </div>
+            <div className="pdf-group-rule" />
+          </header>
+
+          <div className="pdf-grid">
+            {page.pageItems.map((product) => {
+              const numericPrice = formatPriceEgp(product.price).replace(' ج.م', '');
+              return (
+                <article key={product.code} className="pdf-card">
+                  <div className="pdf-card-image-wrap">
+                    <ProductImage
+                      imageId={product.imageId}
+                      productCode={product.code}
+                      alt={product.displayName || product.name}
+                      size={800}
+                      variant="print"
+                      fixedFrame
+                      eager
+                    />
+                  </div>
+
+                  <div className="pdf-card-body">
+                    {product.family && (
+                      <span className="pdf-card-family">{product.family}</span>
+                    )}
+                    <h3 className="pdf-card-name">
+                      <BdiText text={product.displayName || product.name} />
+                    </h3>
+                    <div className="pdf-card-meta">
+                      <span className="pdf-card-meta-item">
+                        <span className="pdf-card-meta-label">كود</span>
+                        <bdi dir="ltr">{product.code}</bdi>
+                      </span>
+                      {product.model && (
+                        <span className="pdf-card-meta-item">
+                          <span className="pdf-card-meta-label">موديل</span>
+                          <bdi dir="ltr">{product.model}</bdi>
+                        </span>
+                      )}
+                    </div>
+                    <div className="pdf-card-price">
+                      <bdi dir="ltr">{numericPrice}</bdi>
+                      <span className="pdf-price-unit"> ج.م</span>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          <footer className="pdf-page-footer">
+            <span>الأسعار بتاريخ {printDate}</span>
+            <span>
+              صفحة {page.pageNumber} من {totalPages}
+            </span>
+          </footer>
+        </section>
+      ))}
     </div>
   );
 };

@@ -10,17 +10,25 @@ import {
   LogOut,
   WifiOff,
   Download,
+  Package,
+  Layers,
+  ChevronLeft,
 } from 'lucide-react';
 import type {
   CatalogResponse,
   NoImageMatch,
-  PdfMode,
   Product,
   PublicConfigResponse,
   SearchScope,
   SortOption,
 } from './types/catalog.ts';
-import { getDriveThumbnailUrl } from './lib/drive.ts';
+import { getProxiedImageUrl } from './lib/drive.ts';
+import {
+  buildPdfFilename,
+  exportElementPagesToPdf,
+  preloadPdfImages,
+  waitForElementImages,
+} from './lib/pdfExport.ts';
 import {
   buildSearchIndex,
   searchProducts,
@@ -41,18 +49,24 @@ import {
   FilterControls,
   type FacetOption,
 } from './components/FilterSheet.tsx';
-import { PdfChoiceSheet } from './components/PdfChoiceSheet.tsx';
 import { PrintCatalog } from './components/PrintCatalog.tsx';
 import { Pagination } from './components/Pagination.tsx';
 import { InstallPage } from './components/InstallPage.tsx';
 import { GroupCircle } from './components/GroupCircle.tsx';
 import { DevImagesPage } from './components/DevImagesPage.tsx';
+import { HomePage } from './components/HomePage.tsx';
+import { buildTrainingDays } from './lib/trainingDays.ts';
 
 const PAGE_SIZE = 24;
+const CATALOG_QUERY_KEYS = ['q', 'by', 'group', 'family', 'min', 'max', 'sort', 'page', 'day'] as const;
 const INSTALL_BANNER_DISMISSED_KEY = 'dream_install_banner_dismissed';
-const PDF_PRELOAD_TIMEOUT_MS = 20_000;
 const IMAGE_FAILURE_ALERT_RATIO = 0.2;
 const IMAGE_FAILURE_MIN_ATTEMPTS = 4;
+
+function hasCatalogQuery(search: string): boolean {
+  const params = new URLSearchParams(search);
+  return CATALOG_QUERY_KEYS.some((key) => params.has(key));
+}
 
 function readInitialUrlState() {
   const params = new URLSearchParams(window.location.search);
@@ -71,6 +85,9 @@ function readInitialUrlState() {
   const pageRaw = Number.parseInt(params.get('page') || '1', 10);
   const validPage = Number.isFinite(pageRaw) && pageRaw >= 1 ? pageRaw : 1;
 
+  const dayRaw = Number.parseInt(params.get('day') || '', 10);
+  const validDay = Number.isFinite(dayRaw) && dayRaw >= 1 ? dayRaw : null;
+
   return {
     q: params.get('q') || '',
     by: validScope,
@@ -80,6 +97,7 @@ function readInitialUrlState() {
     max: params.get('max') || '',
     sort: validSort,
     page: validPage,
+    day: validDay,
   };
 }
 
@@ -98,34 +116,25 @@ function formatArabicMonthYear(date = new Date()): string {
   }).format(date);
 }
 
-function formatIsoDateForFilename(date = new Date()): string {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, '0');
-  const d = String(date.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function injectDynamicPageStyle(mode: PdfMode) {
-  const id = 'dynamic-pdf-page-style';
-  let styleEl = document.getElementById(id) as HTMLStyleElement | null;
-  if (!styleEl) {
-    styleEl = document.createElement('style');
-    styleEl.id = id;
-    document.head.appendChild(styleEl);
-  }
-  styleEl.textContent =
-    mode === 'mobile'
-      ? `@media print { @page { size: 108mm 192mm; margin: 5mm; } }`
-      : `@media print { @page { size: A4 portrait; margin: 10mm 10mm 12mm; } }`;
-}
-
 export default function App() {
   const initialUrl = useMemo(() => readInitialUrlState(), []);
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, install: installApp } = usePWAInstall();
 
-  // Simple SPA route for /install
-  const [pathname, setPathname] = useState<string>(() => window.location.pathname);
+  // Simple SPA routes: / (home), /catalog, /install
+  const [pathname, setPathname] = useState<string>(() => {
+    const currentPath = window.location.pathname || '/';
+    // Old shared catalog links like /?min=300&max=600 still open the catalog.
+    if (currentPath === '/' && hasCatalogQuery(window.location.search)) {
+      try {
+        window.history.replaceState(null, '', `/catalog${window.location.search}`);
+      } catch {
+        // Ignore history errors
+      }
+      return '/catalog';
+    }
+    return currentPath;
+  });
   const [bannerDismissed, setBannerDismissed] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(INSTALL_BANNER_DISMISSED_KEY) === '1';
@@ -154,6 +163,7 @@ export default function App() {
   const [searchScope, setSearchScope] = useState<SearchScope>(initialUrl.by);
   const [selectedGroup, setSelectedGroup] = useState(initialUrl.group);
   const [selectedFamily, setSelectedFamily] = useState(initialUrl.family);
+  const [selectedDay, setSelectedDay] = useState<number | null>(initialUrl.day);
   const [minPriceInput, setMinPriceInput] = useState(initialUrl.min);
   const [maxPriceInput, setMaxPriceInput] = useState(initialUrl.max);
   const [sortOption, setSortOption] = useState<SortOption>(initialUrl.sort);
@@ -167,19 +177,19 @@ export default function App() {
   const savedScrollYRef = useRef<number>(0);
   const pushedDetailsHistoryRef = useRef<boolean>(false);
 
-  // Bottom sheets & PDF state
+  // Bottom sheet & direct PDF export state
   const [filterSheetOpen, setFilterSheetOpen] = useState(false);
-  const [pdfSheetOpen, setPdfSheetOpen] = useState(false);
-  const [pdfMode, setPdfMode] = useState<PdfMode>('print');
   const [isPreparingPdf, setIsPreparingPdf] = useState(false);
-  const [showPrintLayout, setShowPrintLayout] = useState(false);
+  const [showPdfLayout, setShowPdfLayout] = useState(false);
+  const [pdfStage, setPdfStage] = useState<'images' | 'pages'>('images');
+  const [pdfError, setPdfError] = useState<string | null>(null);
   const [pdfProgress, setPdfProgress] = useState<{ loaded: number; total: number }>({
     loaded: 0,
     total: 0,
   });
 
   const gridTopRef = useRef<HTMLElement>(null);
-  const originalTitleRef = useRef<string>(document.title);
+  const pdfHostRef = useRef<HTMLDivElement>(null);
   const filtersInitRef = useRef(false);
 
   // Image failure threshold: >20% -> KEEP cards with "الصورة غير متاحة" placeholder + one notice
@@ -376,7 +386,7 @@ export default function App() {
   // If user opens /install while already installed as standalone app, go straight to catalog
   useEffect(() => {
     if (pathname === '/install' && isInstalled) {
-      navigateTo('/', true);
+      navigateTo('/catalog', true);
     }
   }, [pathname, isInstalled, navigateTo]);
 
@@ -389,12 +399,13 @@ export default function App() {
     }
   }, []);
 
-  // Keep search, scope, filters, price range, and page synchronized in the URL
+  // Keep search, scope, filters, price range, day, and page synchronized in the URL (catalog only)
   useEffect(() => {
-    if (pathname === '/install' || selectedProduct) return;
+    if (pathname !== '/catalog' || selectedProduct) return;
     const params = new URLSearchParams();
     if (query.trim()) params.set('q', query.trim());
     if (searchScope !== 'all') params.set('by', searchScope);
+    if (selectedDay) params.set('day', String(selectedDay));
     if (selectedGroup) params.set('group', selectedGroup);
     if (selectedFamily) params.set('family', selectedFamily);
     if (minPriceInput.trim()) params.set('min', minPriceInput.trim());
@@ -402,12 +413,13 @@ export default function App() {
     if (sortOption !== 'default') params.set('sort', sortOption);
     if (currentPage > 1) params.set('page', String(currentPage));
     const qs = params.toString();
-    const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ''}`;
+    const nextUrl = `/catalog${qs ? `?${qs}` : ''}`;
     window.history.replaceState(null, '', nextUrl);
   }, [
     pathname,
     query,
     searchScope,
+    selectedDay,
     selectedGroup,
     selectedFamily,
     minPriceInput,
@@ -426,22 +438,13 @@ export default function App() {
   }, [
     query,
     searchScope,
+    selectedDay,
     selectedGroup,
     selectedFamily,
     minPriceInput,
     maxPriceInput,
     sortOption,
   ]);
-
-  useEffect(() => {
-    const handleAfterPrint = () => {
-      document.title = originalTitleRef.current;
-      setIsPreparingPdf(false);
-      setShowPrintLayout(false);
-    };
-    window.addEventListener('afterprint', handleAfterPrint);
-    return () => window.removeEventListener('afterprint', handleAfterPrint);
-  }, []);
 
   // Hide failed images ONLY while failure rate <= 20%; over 20%, KEEP cards with "الصورة غير متاحة" placeholder
   const visibleProducts = useMemo(() => {
@@ -451,9 +454,37 @@ export default function App() {
     return rawProducts.filter((p) => !failedCodes.has(p.code));
   }, [rawProducts, failedCodes, driveSharingWarning]);
 
+  // Training days: balanced split of groups by product count
+  const trainingDays = useMemo(() => buildTrainingDays(rawProducts), [rawProducts]);
+  const activeDay = useMemo(
+    () => (selectedDay ? trainingDays.find((d) => d.day === selectedDay) ?? null : null),
+    [selectedDay, trainingDays]
+  );
+
+  useEffect(() => {
+    if (
+      selectedDay &&
+      trainingDays.length > 0 &&
+      !trainingDays.some((d) => d.day === selectedDay)
+    ) {
+      setSelectedDay(null);
+    }
+  }, [selectedDay, trainingDays]);
+
+  const activeDayGroups = useMemo(
+    () => (activeDay ? new Set(activeDay.groups.map((g) => g.name)) : null),
+    [activeDay]
+  );
+
+  // Catalog products: the whole catalog, or only the selected training day
+  const scopedProducts = useMemo(() => {
+    if (!activeDayGroups) return visibleProducts;
+    return visibleProducts.filter((p) => activeDayGroups.has(p.group || 'عام'));
+  }, [visibleProducts, activeDayGroups]);
+
   const searchIndex = useMemo(
-    () => buildSearchIndex(visibleProducts),
-    [visibleProducts]
+    () => buildSearchIndex(scopedProducts),
+    [scopedProducts]
   );
 
   // Groups derived strictly from visible image-bearing products, capturing first image & code per group
@@ -464,7 +495,7 @@ export default function App() {
       string,
       { count: number; firstImageId: string | null; firstProductCode: string }
     >();
-    for (const p of visibleProducts) {
+    for (const p of scopedProducts) {
       if (!p.group) continue;
       const existing = map.get(p.group);
       if (existing) {
@@ -487,7 +518,7 @@ export default function App() {
       firstImageId: info.firstImageId,
       firstProductCode: info.firstProductCode,
     }));
-  }, [visibleProducts]);
+  }, [scopedProducts]);
 
   useEffect(() => {
     if (
@@ -502,18 +533,18 @@ export default function App() {
 
   const familyOptions = useMemo<FacetOption[]>(() => {
     const counts = new Map<string, number>();
-    for (const p of visibleProducts) {
+    for (const p of scopedProducts) {
       if (selectedGroup && p.group !== selectedGroup) continue;
       if (!p.family) continue;
       counts.set(p.family, (counts.get(p.family) ?? 0) + 1);
     }
     return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
-  }, [visibleProducts, selectedGroup]);
+  }, [scopedProducts, selectedGroup]);
 
   const totalInSelectedGroup = useMemo(() => {
-    if (!selectedGroup) return visibleProducts.length;
-    return visibleProducts.filter((p) => p.group === selectedGroup).length;
-  }, [visibleProducts, selectedGroup]);
+    if (!selectedGroup) return scopedProducts.length;
+    return scopedProducts.filter((p) => p.group === selectedGroup).length;
+  }, [scopedProducts, selectedGroup]);
 
   useEffect(() => {
     if (
@@ -527,15 +558,15 @@ export default function App() {
 
   // Compute available min/max price bounds in current visible catalog
   const availablePriceBounds = useMemo(() => {
-    if (visibleProducts.length === 0) return null;
+    if (scopedProducts.length === 0) return null;
     let min = Infinity;
     let max = -Infinity;
-    for (const p of visibleProducts) {
+    for (const p of scopedProducts) {
       if (p.price < min) min = p.price;
       if (p.price > max) max = p.price;
     }
     return Number.isFinite(min) && Number.isFinite(max) ? { min, max } : null;
-  }, [visibleProducts]);
+  }, [scopedProducts]);
 
   // Parse smart price range inputs (accept Arabic digits, auto-swap if min > max)
   const numericPriceFilter = useMemo(() => {
@@ -680,6 +711,25 @@ export default function App() {
     setCurrentPage(1);
   };
 
+  // Open the catalog from the home page, optionally scoped to one training day
+  const openCatalog = useCallback(
+    (day?: number) => {
+      if (day) {
+        setSelectedDay(day);
+        setSelectedGroup('');
+        setSelectedFamily('');
+        setQuery('');
+        setSearchScope('all');
+        setMinPriceInput('');
+        setMaxPriceInput('');
+        setSortOption('default');
+        setCurrentPage(1);
+      }
+      navigateTo('/catalog');
+    },
+    [navigateTo]
+  );
+
   const handleLogout = async () => {
     clearOfflineCatalog();
     try {
@@ -697,80 +747,53 @@ export default function App() {
     }
   };
 
-  // Start dual-mode PDF generation ("mobile" 108x192mm 2x3 OR "print" A4 3x4)
-  const startPdfExport = useCallback(
-    async (chosenMode: PdfMode) => {
-      setPdfSheetOpen(false);
-      setPdfMode(chosenMode);
-      injectDynamicPageStyle(chosenMode);
-
-      const exportList = filteredProducts;
-      if (exportList.length === 0) return;
+  // Direct PDF download (no print dialog): render pages off-screen, then save a real PDF file
+  const startPdfExport = useCallback(async () => {
+    if (isPreparingPdf || filteredProducts.length === 0) return;
+    setPdfError(null);
+    setPdfStage('images');
+    setPdfProgress({ loaded: 0, total: 0 });
+    setIsPreparingPdf(true);
+    setShowPdfLayout(true);
+    try {
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+      const host = pdfHostRef.current;
+      if (!host) throw new Error('PDF host is not mounted');
 
       const uniqueUrls = Array.from(
         new Set(
-          exportList
-            .map((p) => getDriveThumbnailUrl(p.imageId, 800))
+          filteredProducts
+            .map((p) => getProxiedImageUrl(p.imageId, 800))
             .filter((u): u is string => Boolean(u))
         )
       );
-
-      setIsPreparingPdf(true);
-      setShowPrintLayout(true);
       setPdfProgress({ loaded: 0, total: uniqueUrls.length });
+      await preloadPdfImages(uniqueUrls, (progress) => setPdfProgress(progress));
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+      await waitForElementImages(host);
 
-      await new Promise<void>((resolve) => {
-        if (uniqueUrls.length === 0) {
-          resolve();
-          return;
-        }
-        let finished = false;
-        let loadedCount = 0;
+      const pageCount = host.querySelectorAll('.pdf-page').length;
+      setPdfStage('pages');
+      setPdfProgress({ loaded: 0, total: pageCount });
 
-        const done = () => {
-          if (finished) return;
-          finished = true;
-          window.clearTimeout(timeoutId);
-          resolve();
-        };
-
-        const timeoutId = window.setTimeout(done, PDF_PRELOAD_TIMEOUT_MS);
-
-        for (const url of uniqueUrls) {
-          const img = new Image();
-          img.referrerPolicy = 'no-referrer';
-          const onComplete = () => {
-            loadedCount += 1;
-            if (!finished) {
-              setPdfProgress({ loaded: loadedCount, total: uniqueUrls.length });
-            }
-            if (loadedCount >= uniqueUrls.length) done();
-          };
-          img.onload = onComplete;
-          img.onerror = onComplete;
-          img.src = url;
-        }
-      });
-
-      const companyName = config?.companyName || 'كتالوج المنتجات';
-      const datePart = formatIsoDateForFilename();
-      originalTitleRef.current = document.title;
-      document.title = [companyName, selectedGroup, datePart]
-        .filter(Boolean)
-        .join(' - ');
-
-      requestAnimationFrame(() => {
-        window.setTimeout(() => {
-          window.print();
-          window.setTimeout(() => {
-            document.title = originalTitleRef.current;
-            setIsPreparingPdf(false);
-          }, 700);
-        }, 160);
-      });
-    },
-    [filteredProducts, config?.companyName, selectedGroup]
-  );
+      const filename = buildPdfFilename(
+        activeDay ? `Dream-Catalog-Day-${activeDay.day}` : 'Dream-Catalog'
+      );
+      await exportElementPagesToPdf(host, filename, (progress) =>
+        setPdfProgress(progress)
+      );
+    } catch (err) {
+      console.error('PDF export failed:', err);
+      setPdfError('تعذر إنشاء ملف PDF. تحقق من الاتصال وحاول مرة أخرى.');
+    } finally {
+      setIsPreparingPdf(false);
+      setShowPdfLayout(false);
+    }
+  }, [filteredProducts, isPreparingPdf, activeDay]);
 
   // Dev-only image crop audit page (blocked in production)
   if (import.meta.env.DEV && pathname === '/dev/images') {
@@ -783,7 +806,7 @@ export default function App() {
       <InstallPage
         isInstallable={isInstallable}
         onInstall={installApp}
-        onOpenCatalog={() => navigateTo('/', true)}
+        onOpenCatalog={() => navigateTo('/catalog', true)}
       />
     );
   }
@@ -838,42 +861,75 @@ export default function App() {
 
   const companyName = 'كتالوج دريم';
 
+  // First page (home): site explanation, sales rep guide, and training days
+  if (pathname !== '/catalog') {
+    return (
+      <HomePage
+        products={rawProducts}
+        isLoading={isLoadingCatalog}
+        error={catalogError}
+        isInstalled={isInstalled}
+        onOpenCatalog={openCatalog}
+        onOpenInstall={() => navigateTo('/install')}
+        onRetry={() => loadCatalog(true)}
+      />
+    );
+  }
+
   return (
     <div className="min-h-[100dvh] bg-[var(--bg)] text-[var(--text)] flex flex-col overflow-x-clip">
-      {/* Solid #1F4D3F Header block with 22px bottom corners */}
+      {/* Accent header block with layered depth and direct PDF download CTA */}
       <header
-        className="no-print bg-[var(--accent)] text-white rounded-b-[22px]"
+        className="relative overflow-hidden bg-[var(--accent)] text-white rounded-b-[26px] shadow-[0_14px_34px_-22px_rgba(31,77,63,0.85)]"
         style={{ paddingTop: 'env(safe-area-inset-top)' }}
       >
-        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3.5 pb-4 space-y-3">
-          {/* Top row: Icon mark + Brand Title + Outlined PDF button */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-16 -left-14 w-44 h-44 rounded-full bg-white/[0.06]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -bottom-24 -right-12 w-44 h-44 rounded-full bg-white/[0.05]"
+        />
+        <div className="relative max-w-[1440px] mx-auto px-4 sm:px-6 pt-4 pb-5 space-y-3.5">
+          {/* Top row: logo + brand + primary download button */}
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-[44px] h-[44px] rounded-[11px] overflow-hidden border border-white/30 bg-white p-0.5 shrink-0 flex items-center justify-center">
+            <button
+              type="button"
+              onClick={() => navigateTo('/')}
+              title="الصفحة الرئيسية"
+              aria-label="الصفحة الرئيسية"
+              className="flex items-center gap-3 min-w-0 text-right rounded-[14px] focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80 cursor-pointer"
+            >
+              <span className="w-[46px] h-[46px] rounded-[14px] overflow-hidden bg-white p-0.5 shrink-0 flex items-center justify-center shadow-[0_6px_16px_-6px_rgba(0,0,0,0.35)]">
                 <img
                   src="/logo.png"
                   alt="كتالوج دريم"
                   className="w-full h-full object-contain"
                 />
-              </div>
-              <div className="min-w-0">
-                <h1 className="text-[20px] sm:text-[22px] font-bold text-white leading-tight truncate">
+              </span>
+              <span className="min-w-0 block">
+                <span className="block text-[21px] sm:text-[23px] font-bold text-white leading-tight truncate">
                   كتالوج دريم
-                </h1>
-                <p className="text-[13px] text-white/80 mt-0.5 truncate">
+                </span>
+                <span className="block text-[12.5px] text-white/75 mt-0.5 truncate">
                   أدوات المطبخ والتقديم
-                </p>
-              </div>
-            </div>
+                </span>
+              </span>
+            </button>
 
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
-                onClick={() => setPdfSheetOpen(true)}
+                onClick={startPdfExport}
                 disabled={filteredProducts.length === 0 || isPreparingPdf || isLoadingCatalog}
-                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 sm:px-4 rounded-[12px] border border-white/60 bg-transparent text-white text-[14px] sm:text-[15px] font-bold hover:bg-white/10 disabled:opacity-45 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-3.5 sm:px-4 rounded-[13px] bg-white text-[var(--accent)] text-[14px] sm:text-[15px] font-bold shadow-[0_8px_18px_-8px_rgba(0,0,0,0.5)] hover:bg-[#F2F7F5] active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed transition-all whitespace-nowrap shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/80 cursor-pointer"
               >
-                <FileDown className="w-4 h-4" />
+                {isPreparingPdf ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <FileDown className="w-4 h-4" />
+                )}
                 <span>تحميل PDF</span>
               </button>
 
@@ -883,7 +939,7 @@ export default function App() {
                   onClick={handleLogout}
                   title="تسجيل الخروج"
                   aria-label="تسجيل الخروج"
-                  className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-[12px] border border-white/30 text-white/90 hover:bg-white/10 cursor-pointer"
+                  className="inline-flex items-center justify-center min-w-[44px] min-h-[44px] rounded-[13px] bg-white/10 border border-white/20 text-white/90 hover:bg-white/20 cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
                 </button>
@@ -904,7 +960,7 @@ export default function App() {
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="ابحث بالاسم أو الكود"
                 aria-label="البحث الذكي بالاسم أو الكود"
-                className="w-full h-[50px] pr-11 pl-11 rounded-[12px] bg-white border border-transparent text-[16px] text-[var(--text)] placeholder:text-[var(--muted)] focus:outline-none focus:ring-2 focus:ring-white/60 transition-colors"
+                className="w-full h-[50px] pr-11 pl-11 rounded-[14px] bg-white border border-white/30 text-[16px] text-[var(--text)] placeholder:text-[var(--muted)] shadow-[0_10px_24px_-14px_rgba(0,0,0,0.55)] focus:outline-none focus:ring-2 focus:ring-white/80 transition-shadow"
               />
               {query && (
                 <button
@@ -922,10 +978,10 @@ export default function App() {
               type="button"
               onClick={() => setFilterSheetOpen(true)}
               aria-label="السعر والعائلات والترتيب"
-              className={`lg:hidden inline-flex items-center justify-center gap-1 min-w-[50px] h-[50px] px-3 rounded-[12px] border text-[14px] font-medium shrink-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer ${
+              className={`lg:hidden inline-flex items-center justify-center gap-1 min-w-[50px] h-[50px] px-3 rounded-[14px] border text-[14px] font-medium shrink-0 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white cursor-pointer ${
                 activeFilterCount > 0
                   ? 'bg-white border-white text-[var(--accent)] font-bold'
-                  : 'bg-white/10 border-white/35 text-white hover:bg-white/20'
+                  : 'bg-white/10 border-white/30 text-white hover:bg-white/20'
               }`}
             >
               <SlidersHorizontal className="w-5 h-5" />
@@ -934,15 +990,29 @@ export default function App() {
               )}
             </button>
           </div>
+
+          {/* Quick catalog stats */}
+          {rawProducts.length > 0 && (
+            <div className="flex items-center gap-2 text-[12px] text-white/90 tabular-nums">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/15 px-3 py-1">
+                <Package className="w-3.5 h-3.5" />
+                {filteredProducts.length} صنف
+              </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 border border-white/15 px-3 py-1">
+                <Layers className="w-3.5 h-3.5" />
+                {groupOptions.length} مجموعة
+              </span>
+            </div>
+          )}
         </div>
       </header>
 
-      {/* Horizontal row of 62px white circles showing the first product image of each group */}
+      {/* Horizontal row of white circles showing the first product image of each group */}
       {groupOptions.length > 0 && (
-        <div className="no-print bg-[var(--bg)] border-b border-[var(--border)]">
+        <div className="bg-[var(--bg)] border-b border-[var(--border)]">
           <nav
             aria-label="المجموعات"
-            className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-3.5 pb-3 flex items-start gap-3 overflow-x-auto no-scrollbar"
+            className="max-w-[1440px] mx-auto px-4 sm:px-6 pt-4 pb-3.5 flex items-start gap-3.5 overflow-x-auto no-scrollbar"
           >
             <GroupCircle
               label="الكل"
@@ -974,27 +1044,57 @@ export default function App() {
       {/* Main Content */}
       <main
         ref={gridTopRef}
-        className="no-print flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-4 sm:py-6 scroll-mt-4"
-        style={{ paddingBottom: 'max(24px, env(safe-area-inset-bottom))' }}
+        className="flex-1 w-full max-w-[1440px] mx-auto px-4 sm:px-6 py-5 sm:py-7 scroll-mt-4"
+        style={{ paddingBottom: 'max(28px, env(safe-area-inset-bottom))' }}
       >
+        {/* Active training day scope banner */}
+        {activeDay && (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-[16px] bg-[#F1F6F3] border border-[#CFE0D8]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-9 h-9 rounded-[11px] bg-[var(--accent)] text-white text-[14px] font-bold flex items-center justify-center shrink-0 tabular-nums">
+                {activeDay.day}
+              </span>
+              <div className="min-w-0">
+                <p className="text-[14px] font-bold text-[var(--text)] leading-snug">
+                  اليوم التدريبي {activeDay.day} من {trainingDays.length}
+                </p>
+                <p className="text-[12.5px] text-[var(--muted)] mt-0.5 tabular-nums">
+                  {activeDay.productCount} صنف · {activeDay.groups.length} مجموعة
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedDay(null);
+                setSelectedGroup('');
+                setSelectedFamily('');
+              }}
+              className="min-h-[38px] px-3.5 rounded-[11px] bg-white border border-[var(--border)] text-[13px] font-medium text-[var(--text)] hover:bg-[var(--bg)] cursor-pointer"
+            >
+              عرض كل الكتالوج
+            </button>
+          </div>
+        )}
+
         {/* Small dismissible install banner (remembered in localStorage) */}
         {!isInstalled && !bannerDismissed && (
-          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[12px] bg-[var(--surface)] border border-[var(--border)]">
+          <div className="mb-4 flex items-center justify-between gap-2.5 px-3 py-2.5 sm:px-3.5 sm:py-3 rounded-[16px] bg-[var(--surface)] border border-[var(--border)] shadow-[0_1px_2px_rgba(31,36,33,0.04)]">
             <div className="flex items-center gap-2.5 min-w-0">
               <img
                 src="/logo.png"
                 alt="مندوب دريم"
-                className="w-9 h-9 rounded-[9px] bg-white border border-[var(--border)] p-0.5 object-contain shrink-0"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-[9px] bg-white border border-[var(--border)] p-0.5 object-contain shrink-0"
               />
-              <span className="text-[14px] text-[var(--text)] truncate">
+              <span className="text-[13px] sm:text-[14px] leading-snug text-[var(--text)]">
                 ثبّت «مندوب دريم» على شاشة موبايلك
               </span>
             </div>
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1 shrink-0">
               <button
                 type="button"
                 onClick={() => navigateTo('/install')}
-                className="inline-flex items-center gap-1 min-h-[36px] px-3 rounded-[9px] bg-[var(--accent)] text-white text-[13px] font-bold hover:opacity-95 cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[40px] px-3 rounded-[10px] bg-[var(--accent)] text-white text-[13px] font-bold hover:opacity-95 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>تثبيت</span>
@@ -1003,7 +1103,7 @@ export default function App() {
                 type="button"
                 onClick={dismissInstallBanner}
                 aria-label="إخفاء رسالة التثبيت"
-                className="w-9 h-9 rounded-[8px] flex items-center justify-center text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--bg)] cursor-pointer"
+                className="w-[44px] h-[44px] rounded-[8px] flex items-center justify-center text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--bg)] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1040,7 +1140,7 @@ export default function App() {
 
         <div className="flex items-start gap-7">
           {/* Desktop side column: Smart Price + Family filter + Sort */}
-          <aside className="hidden lg:block w-[248px] shrink-0 sticky top-5 max-h-[calc(100dvh-40px)] overflow-y-auto bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-4">
+          <aside className="hidden lg:block w-[248px] shrink-0 sticky top-5 max-h-[calc(100dvh-40px)] overflow-y-auto bg-[var(--surface)] border border-[var(--border)] rounded-[16px] p-4 shadow-[0_1px_2px_rgba(31,36,33,0.04)]">
             <FilterControls
               familyOptions={familyOptions}
               totalInScope={totalInSelectedGroup}
@@ -1063,10 +1163,10 @@ export default function App() {
           {/* Grid column */}
           <section className="flex-1 min-w-0">
             {/* Result Count + Active Price Indicator */}
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-[13px] text-[var(--muted)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4 text-[13px] text-[var(--muted)]">
               <div className="flex flex-wrap items-center gap-2 tabular-nums">
-                <span>
-                  <strong className="font-bold text-[var(--text)]">
+                <span className="inline-flex items-center gap-1 h-8 px-3 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[var(--text)]">
+                  <strong className="font-bold">
                     {filteredProducts.length}
                   </strong>{' '}
                   صنف
@@ -1136,12 +1236,14 @@ export default function App() {
                 type="button"
                 onClick={() => loadCatalog(true)}
                 disabled={isLoadingCatalog}
-                className="inline-flex items-center gap-1 min-h-[36px] px-2 text-[13px] text-[var(--muted)] hover:text-[var(--text)] disabled:opacity-45 cursor-pointer"
+                aria-label="تحديث الآن"
+                title="تحديث الآن"
+                className="inline-flex items-center justify-center gap-1.5 min-h-[40px] min-w-[40px] px-2.5 sm:px-3 rounded-full bg-[var(--surface)] border border-[var(--border)] text-[13px] text-[var(--muted)] hover:text-[var(--text)] hover:bg-[var(--bg)] disabled:opacity-45 transition-colors cursor-pointer"
               >
                 <RotateCw
-                  className={`w-3.5 h-3.5 ${isLoadingCatalog ? 'animate-spin' : ''}`}
+                  className={`w-4 h-4 sm:w-3.5 sm:h-3.5 ${isLoadingCatalog ? 'animate-spin' : ''}`}
                 />
-                <span>تحديث الآن</span>
+                <span className="hidden sm:inline">تحديث الآن</span>
               </button>
             </div>
 
@@ -1175,14 +1277,15 @@ export default function App() {
 
             {/* Loading Skeletons */}
             {isLoadingCatalog && rawProducts.length === 0 ? (
-              <div className="grid grid-cols-2 md:grid-cols-3 min-[1200px]:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 min-[1200px]:grid-cols-4 gap-3 sm:gap-4">
                 {Array.from({ length: 8 }).map((_, i) => (
                   <div
                     key={i}
-                    className="bg-[var(--surface)] border border-[var(--border)] rounded-[12px] overflow-hidden"
+                    className="bg-[var(--surface)] border border-[var(--border)] rounded-[16px] overflow-hidden"
                   >
-                    <div className="w-full aspect-[87/74.5] bg-[#F2EEE7] animate-pulse" />
-                    <div className="p-3 space-y-2">
+                    <div className="w-full aspect-[87/74.5] bg-[#F2EEE7] animate-pulse border-b border-[#F3EFE8]" />
+                    <div className="p-3.5 space-y-2">
+                      <div className="h-3 w-16 bg-[#F2EEE7] rounded animate-pulse" />
                       <div className="h-4 w-full bg-[#F2EEE7] rounded animate-pulse" />
                       <div className="h-4 w-2/3 bg-[#F2EEE7] rounded animate-pulse" />
                       <div className="h-3 w-20 bg-[#F2EEE7] rounded animate-pulse" />
@@ -1254,8 +1357,8 @@ export default function App() {
               </div>
             ) : (
               <>
-                {/* 2 columns on phone (12px gap), 3 on tablet, 4 from 1200px on desktop — current page only */}
-                <div className="grid grid-cols-2 md:grid-cols-3 min-[1200px]:grid-cols-4 gap-3">
+                {/* 2 columns on phone, 3 on tablet, 4 from 1200px on desktop — current page only */}
+                <div className="grid grid-cols-2 md:grid-cols-3 min-[1200px]:grid-cols-4 gap-3 sm:gap-4">
                   {paginatedProducts.map((product, index) => {
                     const shownName = product.displayName || product.name;
                     const priceNumeric = formatPriceEgp(product.price).replace(' ج.م', '');
@@ -1264,9 +1367,9 @@ export default function App() {
                         key={product.code}
                         type="button"
                         onClick={() => openProductDetails(product)}
-                        className="group text-right bg-[var(--surface)] border border-[var(--border)] hover:border-[#C8C0B3] rounded-[12px] overflow-hidden flex flex-col h-full transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+                        className="group text-right bg-[var(--surface)] border border-[var(--border)] hover:border-[#C9D6CF] rounded-[16px] overflow-hidden flex flex-col h-full shadow-[0_1px_2px_rgba(31,36,33,0.04)] hover:shadow-[0_16px_32px_-20px_rgba(31,77,63,0.5)] hover:-translate-y-0.5 transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
                       >
-                        <div className="w-full shrink-0 overflow-hidden bg-white">
+                        <div className="relative w-full shrink-0 overflow-hidden bg-white border-b border-[#F3EFE8]">
                           <ProductImage
                             imageId={product.imageId}
                             productCode={product.code}
@@ -1280,12 +1383,18 @@ export default function App() {
                           />
                         </div>
 
-                        <div className="flex-1 w-full p-3 flex flex-col gap-1">
-                          <h3 className="text-[15px] font-medium text-[var(--text)] leading-[1.38] line-clamp-2 min-h-[2.76em]">
+                        <div className="flex-1 w-full p-3 sm:p-3.5 flex flex-col">
+                          {product.family && (
+                            <span className="text-[11px] font-medium text-[var(--accent)]/80 truncate mb-1">
+                              {product.family}
+                            </span>
+                          )}
+
+                          <h3 className="text-[15px] font-medium text-[var(--text)] leading-[1.4] line-clamp-2 min-h-[2.8em]">
                             <BdiText text={shownName} />
                           </h3>
 
-                          <p className="text-[12px] text-[var(--muted)] tabular-nums truncate">
+                          <p className="text-[12px] text-[var(--muted)] tabular-nums truncate mt-1">
                             <bdi dir="ltr">{product.code}</bdi>
                             {product.model && (
                               <>
@@ -1295,10 +1404,15 @@ export default function App() {
                             )}
                           </p>
 
-                          <p className="mt-auto pt-1.5 text-[18px] font-bold text-[var(--accent)] tabular-nums leading-tight">
-                            <bdi dir="ltr">{priceNumeric}</bdi>{' '}
-                            <span className="text-[12px] font-medium">ج.م</span>
-                          </p>
+                          <div className="mt-auto pt-2.5 flex items-end justify-between gap-1.5">
+                            <p className="text-[18px] sm:text-[19px] font-bold text-[var(--accent)] tabular-nums leading-none">
+                              <bdi dir="ltr">{priceNumeric}</bdi>{' '}
+                              <span className="text-[12px] font-medium">ج.م</span>
+                            </p>
+                            <span className="w-7 h-7 rounded-full bg-[#F1F6F3] text-[var(--accent)] flex items-center justify-center shrink-0 transition-colors duration-200 group-hover:bg-[var(--accent)] group-hover:text-white">
+                              <ChevronLeft className="w-4 h-4" />
+                            </span>
+                          </div>
                         </div>
                       </button>
                     );
@@ -1319,19 +1433,27 @@ export default function App() {
         </div>
       </main>
 
-      {/* Dedicated Dual-Mode Print Catalog (ALL matching products) */}
-      {showPrintLayout && (
-        <PrintCatalog
-          mode={pdfMode}
-          companyName={companyName}
-          hasLogo={config.hasLogo}
-          selectedGroup={selectedGroup}
-          selectedFamily={selectedFamily}
-          query={query}
-          monthYear={formatArabicMonthYear()}
-          printDate={formatArabicDate()}
-          products={filteredProducts}
-        />
+      {/* Off-screen PDF page layout (ALL matching products): cover, index, then product pages */}
+      {showPdfLayout && (
+        <div
+          ref={pdfHostRef}
+          aria-hidden="true"
+          className="fixed left-0 top-0 pointer-events-none select-none"
+          style={{ zIndex: -1, width: '108mm' }}
+        >
+          <PrintCatalog
+            companyName={companyName}
+            scopeLabel={
+              activeDay ? `اليوم التدريبي ${activeDay.day} من ${trainingDays.length}` : undefined
+            }
+            selectedGroup={selectedGroup}
+            selectedFamily={selectedFamily}
+            query={query}
+            monthYear={formatArabicMonthYear()}
+            printDate={formatArabicDate()}
+            products={filteredProducts}
+          />
+        </div>
       )}
 
       {/* Smart Price, Family & Sort Bottom Sheet (mobile) */}
@@ -1362,29 +1484,29 @@ export default function App() {
         availablePriceBounds={availablePriceBounds}
       />
 
-      {/* PDF Choice Bottom Sheet ("PDF للموبايل" vs "PDF للطباعة") */}
-      <PdfChoiceSheet
-        open={pdfSheetOpen}
-        resultCount={filteredProducts.length}
-        selectedGroup={selectedGroup}
-        onClose={() => setPdfSheetOpen(false)}
-        onConfirm={startPdfExport}
-      />
-
-      {/* PDF Image Preload Progress Overlay */}
+      {/* Direct PDF export progress / error overlay */}
       {isPreparingPdf && (
-        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-[#1F2421]/55 p-4">
-          <div className="w-full max-w-[360px] bg-[var(--surface)] border border-[var(--border)] rounded-[12px] p-6 text-center">
-            <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)] mx-auto mb-3" />
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F2421]/55 p-4">
+          <div className="w-full max-w-[360px] bg-[var(--surface)] border border-[var(--border)] rounded-[18px] p-6 text-center shadow-[0_24px_60px_-24px_rgba(0,0,0,0.5)]">
+            <div className="w-12 h-12 rounded-full bg-[#F1F6F3] flex items-center justify-center mx-auto mb-3.5">
+              <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)]" />
+            </div>
             <p className="text-[16px] font-bold text-[var(--text)] mb-1">
-              {pdfMode === 'mobile' ? 'جاري تجهيز PDF للموبايل...' : 'جاري تجهيز PDF للطباعة...'}
+              {pdfStage === 'images'
+                ? 'جاري تجهيز صور الكتالوج...'
+                : 'جاري إنشاء ملف PDF...'}
             </p>
-            <p className="text-[14px] text-[var(--muted)] tabular-nums mb-4">
+            <p className="text-[13px] text-[var(--muted)] mb-4 leading-relaxed">
+              {pdfStage === 'images'
+                ? 'نحمّل صور المنتجات أولاً لضمان ظهورها كاملة في الملف.'
+                : 'نحوّل صفحات الكتالوج إلى ملف PDF جاهز للتحميل مباشرة.'}
+            </p>
+            <p className="text-[14px] text-[var(--muted)] tabular-nums mb-3">
               {pdfProgress.loaded} / {pdfProgress.total}
             </p>
             <div className="w-full h-1.5 bg-[var(--border)] rounded-full overflow-hidden">
               <div
-                className="h-full bg-[var(--accent)] transition-all duration-150"
+                className="h-full bg-[var(--accent)] rounded-full transition-all duration-150"
                 style={{
                   width: `${
                     pdfProgress.total > 0
@@ -1394,6 +1516,29 @@ export default function App() {
                 }}
               />
             </div>
+          </div>
+        </div>
+      )}
+
+      {pdfError && !isPreparingPdf && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1F2421]/55 p-4">
+          <div className="w-full max-w-[360px] bg-[var(--surface)] border border-[var(--border)] rounded-[18px] p-6 text-center shadow-[0_24px_60px_-24px_rgba(0,0,0,0.5)]">
+            <div className="w-12 h-12 rounded-full bg-[#FCF1EC] flex items-center justify-center mx-auto mb-3.5">
+              <AlertCircle className="w-6 h-6 text-[#842D1B]" strokeWidth={1.7} />
+            </div>
+            <p className="text-[16px] font-bold text-[var(--text)] mb-1.5">
+              تعذر إنشاء ملف PDF
+            </p>
+            <p className="text-[14px] text-[var(--muted)] leading-relaxed mb-5">
+              {pdfError}
+            </p>
+            <button
+              type="button"
+              onClick={() => setPdfError(null)}
+              className="min-h-[44px] px-6 rounded-[12px] bg-[var(--accent)] text-white text-[15px] font-bold hover:opacity-95 cursor-pointer"
+            >
+              حسناً
+            </button>
           </div>
         </div>
       )}

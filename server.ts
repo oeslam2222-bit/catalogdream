@@ -13,6 +13,7 @@ import {
   handleCatalogLookup,
   handleConfig,
   handleHealth,
+  handleImage,
 } from './src/server/handlers.ts';
 import { applySecurityHeaders } from './src/server/http.ts';
 
@@ -87,6 +88,9 @@ async function startServer() {
   });
   app.get('/api/catalog/lookup', async (req: Request, res: Response) => {
     await handleCatalogLookup(req, res);
+  });
+  app.get('/api/image', async (req: Request, res: Response) => {
+    await handleImage(req, res);
   });
 
   // Dev-only endpoint for /dev/images visual crop audit (strictly blocked in production).

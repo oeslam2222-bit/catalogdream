@@ -1,6 +1,6 @@
-import { parseCatalogCsv, splitCatalogByImage } from '../lib/csv.ts';
+import { parseCatalogCsv, parseCatalogJson, splitCatalogByImage } from '../lib/csv.ts';
 import type { Product } from '../types/catalog.ts';
-import { getSheetGid, getSheetId } from './env.ts';
+import { getCatalogSourceUrl, getSheetGid, getSheetId } from './env.ts';
 
 const REVALIDATE_MS = 15_000;
 const FORCE_REFRESH_COOLDOWN_MS = 5_000;
@@ -20,6 +20,71 @@ let inflightRefresh: Promise<CatalogSnapshot> | null = null;
 
 export function clearWarmCache(): void {
   warmCache = null;
+}
+
+/** Cache key for the active data source: the sheet when configured, else the published app URL. */
+export function getCatalogSourceKey(): string {
+  const sheetId = getSheetId();
+  if (sheetId) return `${sheetId}:${getSheetGid()}`;
+  const remote = getCatalogSourceUrl();
+  return remote ? `remote:${remote}` : '';
+}
+
+async function fetchPublishedCatalogPayload(url: string): Promise<unknown> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: { Accept: 'application/json', 'Cache-Control': 'no-cache' },
+      cache: 'no-store',
+      redirect: 'follow',
+    });
+    if (!response.ok) {
+      throw new Error(`فشل جلب البيانات من الكتالوج المنشور (رمز ${response.status}).`);
+    }
+    return (await response.json()) as unknown;
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('انتهت مهلة الاتصال بمصدر بيانات الكتالوج. حاول مرة أخرى.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Reads the catalog from the published deployment (`CATALOG_SOURCE_URL`) when SHEET_ID is unset. */
+export async function fetchLiveCatalogFromRemote(): Promise<CatalogSnapshot> {
+  const sourceUrl = getCatalogSourceUrl();
+  if (!sourceUrl) {
+    throw new Error(
+      'لم يتم ربط مصدر بيانات الكتالوج بعد. أضف SHEET_ID أو CATALOG_SOURCE_URL في متغيرات البيئة.'
+    );
+  }
+
+  const payload = await fetchPublishedCatalogPayload(`${sourceUrl}/api/catalog`);
+  const allProducts = parseCatalogJson(payload);
+  const { visible, withoutImage } = splitCatalogByImage(allProducts);
+
+  if (visible.length === 0) {
+    throw new Error('لم يتم العثور على أصناف تحتوي على صور صالحة من Google Drive.');
+  }
+
+  const lastUpdated =
+    payload &&
+    typeof payload === 'object' &&
+    typeof (payload as { lastUpdated?: unknown }).lastUpdated === 'string'
+      ? ((payload as { lastUpdated: string }).lastUpdated)
+      : new Date().toISOString();
+
+  return {
+    products: visible,
+    withoutImage,
+    lastUpdated,
+    fetchedAt: Date.now(),
+    sheetKey: `remote:${sourceUrl}`,
+  };
 }
 
 export async function fetchLiveCatalogFromSheet(): Promise<CatalogSnapshot> {
@@ -99,19 +164,21 @@ export async function fetchLiveCatalogFromSheet(): Promise<CatalogSnapshot> {
   }
 }
 
+export async function fetchLiveCatalog(): Promise<CatalogSnapshot> {
+  return getSheetId() ? fetchLiveCatalogFromSheet() : fetchLiveCatalogFromRemote();
+}
+
 export async function getCatalogWithRevalidation(
   forceRefresh = false
 ): Promise<{ cache: CatalogSnapshot; stale: boolean }> {
-  const sheetId = getSheetId();
-  const sheetGid = getSheetGid();
-  if (!sheetId) {
+  const currentSheetKey = getCatalogSourceKey();
+  if (!currentSheetKey) {
     warmCache = null;
     throw new Error(
-      'لم يتم ربط Google Sheet بعد. أضف SHEET_ID (و SHEET_GID اختيارياً) في متغيرات البيئة لتظهر البيانات مباشرة.'
+      'لم يتم ربط مصدر بيانات الكتالوج بعد. أضف SHEET_ID أو CATALOG_SOURCE_URL في متغيرات البيئة لتظهر البيانات مباشرة.'
     );
   }
 
-  const currentSheetKey = `${sheetId}:${sheetGid}`;
   if (warmCache && warmCache.sheetKey !== currentSheetKey) {
     warmCache = null;
   }
@@ -127,7 +194,7 @@ export async function getCatalogWithRevalidation(
   }
 
   if (!inflightRefresh) {
-    inflightRefresh = fetchLiveCatalogFromSheet()
+    inflightRefresh = fetchLiveCatalog()
       .then((fresh) => {
         warmCache = fresh;
         return fresh;
@@ -161,7 +228,7 @@ export async function getHealthStatus(): Promise<{
   sheetReachable: boolean;
   productCount: number;
 }> {
-  const envConfigured = Boolean(getSheetId());
+  const envConfigured = Boolean(getCatalogSourceKey());
   if (!envConfigured) {
     return {
       ok: true,

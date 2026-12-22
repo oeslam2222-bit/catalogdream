@@ -48,3 +48,17 @@ export function getDriveThumbnailUrl(
   if (!id) return null;
   return `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w${size}`;
 }
+
+/**
+ * Builds a same-origin image URL served by /api/image. Used for direct PDF export so
+ * every image can be drawn into the export canvas without cross-origin errors.
+ */
+export function getProxiedImageUrl(
+  idOrUrl: string | null | undefined,
+  size: 400 | 800 | 1000 | 1600 = 800
+): string | null {
+  if (!idOrUrl) return null;
+  const id = SAFE_DRIVE_ID_RE.test(idOrUrl) ? idOrUrl : extractDriveFileId(idOrUrl);
+  if (!id) return null;
+  return `/api/image?id=${encodeURIComponent(id)}&sz=${size}`;
+}

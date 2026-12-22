@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { getDriveThumbnailUrl } from '../lib/drive.ts';
+import { getDriveThumbnailUrl, getProxiedImageUrl } from '../lib/drive.ts';
 import {
   DEFAULT_SQUARE_CROP,
   IMAGE_CROP_OVERRIDES,
@@ -17,6 +17,8 @@ interface ProductImageProps {
   size?: 400 | 800 | 1000 | 1600;
   variant?: ProductImageVariant;
   disableCrop?: boolean;
+  /** Print/PDF variant: render inside a fixed-height frame with a centered crop. */
+  fixedFrame?: boolean;
   eager?: boolean;
   highPriority?: boolean;
   onLoadSuccess?: (productCode: string) => void;
@@ -31,13 +33,17 @@ export const ProductImage: React.FC<ProductImageProps> = ({
   size = 800,
   variant = 'card',
   disableCrop = false,
+  fixedFrame = false,
   eager = false,
   highPriority = false,
   onLoadSuccess,
   onFinalError,
   className = '',
 }) => {
-  const baseUrl = getDriveThumbnailUrl(imageId, size);
+  const baseUrl =
+    variant === 'print'
+      ? getProxiedImageUrl(imageId, size)
+      : getDriveThumbnailUrl(imageId, size);
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(!baseUrl);
@@ -160,6 +166,51 @@ export const ProductImage: React.FC<ProductImageProps> = ({
             className={`w-full h-full object-contain p-1.5 transition-opacity duration-200 ${
               loaded ? 'opacity-100' : 'opacity-0'
             }`}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // Print/PDF export: fill a fixed-height frame with the cropped image centered
+  if (fixedFrame) {
+    return (
+      <div className="relative w-full h-full flex items-center justify-center overflow-hidden bg-white">
+        {!loaded && (
+          <div className="absolute inset-0 bg-[#F3EFE8]" aria-hidden="true" />
+        )}
+        {activeCrop && cropCss ? (
+          <div
+            className="relative overflow-hidden h-full shrink-0"
+            style={{ aspectRatio: cropCss.aspectRatio }}
+          >
+            <img
+              src={src}
+              alt={alt}
+              loading="eager"
+              decoding="sync"
+              referrerPolicy="no-referrer"
+              onLoad={handleLoad}
+              onError={handleError}
+              className="absolute max-w-none"
+              style={{
+                width: cropCss.width,
+                height: cropCss.height,
+                left: cropCss.left,
+                top: cropCss.top,
+              }}
+            />
+          </div>
+        ) : (
+          <img
+            src={src}
+            alt={alt}
+            loading="eager"
+            decoding="sync"
+            referrerPolicy="no-referrer"
+            onLoad={handleLoad}
+            onError={handleError}
+            className="w-full h-full object-contain"
           />
         )}
       </div>

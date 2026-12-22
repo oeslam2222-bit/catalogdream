@@ -120,6 +120,62 @@ export function parseCatalogCsv(csvText: string, contentType?: string | null): P
   return products;
 }
 
+/**
+ * Parses a published catalog JSON payload (`{ products, lastUpdated }` or a bare
+ * products array) into clean Product records. Used when the catalog is read from
+ * the live deployment through `CATALOG_SOURCE_URL` instead of the Google Sheet.
+ */
+export function parseCatalogJson(payload: unknown): Product[] {
+  const rawList = Array.isArray(payload)
+    ? payload
+    : payload &&
+        typeof payload === 'object' &&
+        Array.isArray((payload as { products?: unknown }).products)
+      ? ((payload as { products: unknown[] }).products)
+      : null;
+  if (!rawList) {
+    throw new Error('ملف بيانات الكتالوج غير صالح.');
+  }
+
+  const seenCodes = new Set<string>();
+  const products: Product[] = [];
+
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const row = item as Record<string, unknown>;
+    const code = cleanText(String(row.code ?? ''));
+    if (!code || seenCodes.has(code)) continue;
+    seenCodes.add(code);
+
+    const name = cleanText(String(row.name ?? '')) || code;
+    const extracted = extractModelFromName(name);
+    const rawImageId = typeof row.imageId === 'string' ? row.imageId.trim() : '';
+    const imageId = /^[a-zA-Z0-9_-]{10,}$/.test(rawImageId) ? rawImageId : null;
+    const rawPrice = row.price;
+    const price =
+      typeof rawPrice === 'number' && Number.isFinite(rawPrice)
+        ? rawPrice
+        : parsePriceValue(String(rawPrice ?? ''));
+
+    products.push({
+      code,
+      name,
+      displayName: cleanText(String(row.displayName ?? '')) || extracted.displayName || name,
+      model: row.model === null ? null : cleanText(String(row.model ?? '')) || extracted.model,
+      family: cleanText(String(row.family ?? '')) || 'عام',
+      group: cleanText(String(row.group ?? '')) || 'عام',
+      price,
+      imageId,
+    });
+  }
+
+  if (products.length === 0) {
+    throw new Error('لم يتم العثور على أي أصناف صالحة داخل البيانات.');
+  }
+
+  return products;
+}
+
 /** Filters strictly to products that carry a valid Google Drive file ID. */
 export function filterProductsWithValidImage(products: Product[]): Product[] {
   return products.filter(

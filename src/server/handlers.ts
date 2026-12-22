@@ -21,7 +21,13 @@ import {
   getHealthStatus,
   sanitizeArabicError,
 } from './catalogService.ts';
-import { getAccessCode, getCompanyName, getSheetId } from './env.ts';
+import {
+  getAccessCode,
+  getCatalogSourceUrl,
+  getCompanyName,
+  getSheetId,
+  isCatalogConfigured,
+} from './env.ts';
 import {
   applySecurityHeaders,
   getClientIp,
@@ -46,7 +52,7 @@ export function handleConfig(
     requiresAccessCode: Boolean(getAccessCode()),
     authenticated: isRequestAuthenticated(req),
     hasLogo,
-    sheetConfigured: Boolean(getSheetId()),
+    sheetConfigured: isCatalogConfigured(),
   };
   sendJson(res, 200, payload, 'no-store');
 }
@@ -151,7 +157,7 @@ export async function handleCatalog(
     return;
   }
 
-  if (!getSheetId()) {
+  if (!isCatalogConfigured()) {
     clearWarmCache();
     const response: CatalogResponse = {
       companyName: getCompanyName(),
@@ -179,6 +185,73 @@ export async function handleCatalog(
   }
 }
 
+const IMAGE_ID_RE = /^[a-zA-Z0-9_-]{10,}$/;
+const IMAGE_SIZES = new Set(['400', '800', '1000', '1600']);
+const IMAGE_FETCH_TIMEOUT_MS = 12_000;
+const IMAGE_MAX_BYTES = 8 * 1024 * 1024;
+
+/** Streams a public Google Drive thumbnail through our own origin (used for direct PDF export). */
+export async function handleImage(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  applySecurityHeaders(req, res);
+  if (req.method !== 'GET') {
+    res.statusCode = 405;
+    res.end();
+    return;
+  }
+
+  const id = getQueryParam(req, 'id');
+  const sizeRaw = getQueryParam(req, 'sz');
+  const size = IMAGE_SIZES.has(sizeRaw) ? sizeRaw : '800';
+  if (!IMAGE_ID_RE.test(id)) {
+    res.statusCode = 400;
+    res.end();
+    return;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), IMAGE_FETCH_TIMEOUT_MS);
+  try {
+    const upstream = await fetch(
+      `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w${size}`,
+      {
+        signal: controller.signal,
+        redirect: 'follow',
+        headers: { Accept: 'image/*' },
+      }
+    );
+    const contentType = upstream.headers.get('content-type') || '';
+    const contentLength = Number(upstream.headers.get('content-length') || '0');
+    if (
+      !upstream.ok ||
+      !contentType.startsWith('image/') ||
+      contentLength > IMAGE_MAX_BYTES
+    ) {
+      res.statusCode = 404;
+      res.end();
+      return;
+    }
+    const bytes = Buffer.from(await upstream.arrayBuffer());
+    if (bytes.length === 0 || bytes.length > IMAGE_MAX_BYTES) {
+      res.statusCode = 413;
+      res.end();
+      return;
+    }
+    res.statusCode = 200;
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Length', String(bytes.length));
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    res.end(bytes);
+  } catch {
+    res.statusCode = 502;
+    res.end();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function handleCatalogLookup(
   req: IncomingMessage,
   res: ServerResponse
@@ -198,7 +271,26 @@ export async function handleCatalogLookup(
   }
 
   const q = getQueryParam(req, 'q').slice(0, 64);
-  if (!q || !getSheetId()) {
+  if (!q || !isCatalogConfigured()) {
+    sendJson(res, 200, { match: null }, 'private, no-store');
+    return;
+  }
+
+  // When reading from the published deployment, forward the lookup there.
+  if (!getSheetId()) {
+    try {
+      const upstream = await fetch(
+        `${getCatalogSourceUrl()}/api/catalog/lookup?q=${encodeURIComponent(q)}`,
+        { headers: { Accept: 'application/json' }, cache: 'no-store' }
+      );
+      if (upstream.ok) {
+        const data = (await upstream.json()) as { match?: NoImageMatch | null };
+        sendJson(res, 200, { match: data.match ?? null }, 'private, no-store');
+        return;
+      }
+    } catch {
+      // Fall through to an empty result
+    }
     sendJson(res, 200, { match: null }, 'private, no-store');
     return;
   }

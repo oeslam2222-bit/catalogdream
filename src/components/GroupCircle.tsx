@@ -26,13 +26,13 @@ export const GroupCircle: React.FC<GroupCircleProps> = ({
       type="button"
       onClick={onClick}
       aria-pressed={active}
-      className="group flex flex-col items-center gap-1.5 shrink-0 w-[72px] focus:outline-none cursor-pointer"
+      className="group flex flex-col items-center gap-2 shrink-0 w-[74px] focus:outline-none cursor-pointer"
     >
       <span
-        className={`w-[62px] h-[62px] rounded-full bg-white overflow-hidden flex items-center justify-center transition-all ${
+        className={`w-[64px] h-[64px] rounded-full bg-white overflow-hidden flex items-center justify-center transition-all duration-200 ${
           active
-            ? 'ring-2 ring-[#1F4D3F] ring-offset-2 ring-offset-[var(--bg)]'
-            : 'border border-[var(--border)] group-hover:border-[#1F4D3F]/40'
+            ? 'ring-2 ring-[#1F4D3F] ring-offset-2 ring-offset-[var(--bg)] shadow-[0_8px_16px_-10px_rgba(31,77,63,0.7)]'
+            : 'border border-[var(--border)] shadow-[0_2px_8px_rgba(31,36,33,0.06)] group-hover:border-[#1F4D3F]/50 group-hover:shadow-[0_6px_14px_-8px_rgba(31,36,33,0.3)]'
         }`}
       >
         {isAll || !imageId || failed ? (
@@ -53,7 +53,9 @@ export const GroupCircle: React.FC<GroupCircleProps> = ({
       </span>
       <span
         className={`text-[12px] leading-[1.3] text-center w-full line-clamp-2 ${
-          active ? 'font-bold text-[#1F4D3F]' : 'font-medium text-[var(--text)]'
+          active
+            ? 'font-bold text-[#1F4D3F]'
+            : 'font-medium text-[var(--text)]/85 group-hover:text-[var(--text)]'
         }`}
       >
         {label}
