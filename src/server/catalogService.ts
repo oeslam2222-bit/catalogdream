@@ -1,5 +1,10 @@
 import { parseCatalogCsv, parseCatalogJson, splitCatalogByImage } from '../lib/csv.ts';
 import type { Product } from '../types/catalog.ts';
+import {
+  BUNDLED_CATALOG_UPDATED_AT,
+  BUNDLED_VISIBLE_PRODUCTS,
+  BUNDLED_WITHOUT_IMAGE,
+} from './bundledCatalog.ts';
 import { getCatalogSourceUrl, getSheetGid, getSheetId } from './env.ts';
 
 const REVALIDATE_MS = 15_000;
@@ -22,7 +27,21 @@ export function clearWarmCache(): void {
   warmCache = null;
 }
 
-/** Cache key for the active data source: the sheet when configured, else the published app URL. */
+export function hasBundledCatalog(): boolean {
+  return BUNDLED_VISIBLE_PRODUCTS.length > 0;
+}
+
+export function getBundledCatalogSnapshot(): CatalogSnapshot {
+  return {
+    products: BUNDLED_VISIBLE_PRODUCTS,
+    withoutImage: BUNDLED_WITHOUT_IMAGE,
+    lastUpdated: BUNDLED_CATALOG_UPDATED_AT,
+    fetchedAt: Date.now(),
+    sheetKey: 'bundled:default',
+  };
+}
+
+/** Cache key for the active live data source: the sheet when configured, else the published app URL. */
 export function getCatalogSourceKey(): string {
   const sheetId = getSheetId();
   if (sheetId) return `${sheetId}:${getSheetGid()}`;
@@ -145,7 +164,7 @@ export async function fetchLiveCatalogFromSheet(): Promise<CatalogSnapshot> {
 
     if (visible.length === 0) {
       throw new Error(
-        `تم قراءة ${allProducts.length} صنف من الشيت، لكن لم يتم العثور على روابط صور صالحة من Google Drive في عمود «لينك الصورة». تأكد من رقم SHEET_GID وصحة الروابط.`
+        `تم قراءة ${allProducts.length} صنف من الشيت، لكن لم يتم العثور على روابط صور صالحة من Google Drive في عمود «رابط الصورة المباشر» أو «لينك الصورة». تأكد من رقم SHEET_GID وصحة الروابط.`
       );
     }
 
@@ -246,6 +265,9 @@ export async function getCatalogWithRevalidation(
   const currentSheetKey = getCatalogSourceKey();
   if (!currentSheetKey) {
     warmCache = null;
+    if (hasBundledCatalog()) {
+      return { cache: getBundledCatalogSnapshot(), stale: false };
+    }
     throw new Error(
       'لم يتم ربط مصدر بيانات الكتالوج بعد. أضف SHEET_ID أو CATALOG_SOURCE_URL في متغيرات البيئة لتظهر البيانات مباشرة.'
     );

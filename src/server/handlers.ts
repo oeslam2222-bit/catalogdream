@@ -26,6 +26,7 @@ import {
   clearWarmCache,
   getCatalogWithRevalidation,
   getHealthStatus,
+  hasBundledCatalog,
   inspectGoogleSheet,
   sanitizeArabicError,
 } from './catalogService.ts';
@@ -63,7 +64,7 @@ export function handleConfig(
     requiresAccessCode: Boolean(getAccessCode()),
     authenticated: isRequestAuthenticated(req),
     hasLogo,
-    sheetConfigured: isCatalogConfigured(),
+    sheetConfigured: isCatalogConfigured() || hasBundledCatalog(),
     adminConfigured: isAdminPasswordConfigured(),
     adminAuthenticated: isAdminAuthenticated(req),
   };
@@ -170,7 +171,7 @@ export async function handleCatalog(
     return;
   }
 
-  if (!isCatalogConfigured()) {
+  if (!isCatalogConfigured() && !hasBundledCatalog()) {
     clearWarmCache();
     const response: CatalogResponse = {
       companyName: getCompanyName(),
@@ -284,16 +285,17 @@ export async function handleCatalogLookup(
   }
 
   const q = getQueryParam(req, 'q').slice(0, 64);
-  if (!q || !isCatalogConfigured()) {
+  if (!q || (!isCatalogConfigured() && !hasBundledCatalog())) {
     sendJson(res, 200, { match: null }, 'private, no-store');
     return;
   }
 
-  // When reading from the published deployment, forward the lookup there.
-  if (!getSheetId()) {
+  // When reading from a published deployment (CATALOG_SOURCE_URL), forward the lookup there.
+  const catalogSourceUrl = getCatalogSourceUrl();
+  if (!getSheetId() && catalogSourceUrl) {
     try {
       const upstream = await fetch(
-        `${getCatalogSourceUrl()}/api/catalog/lookup?q=${encodeURIComponent(q)}`,
+        `${catalogSourceUrl}/api/catalog/lookup?q=${encodeURIComponent(q)}`,
         { headers: { Accept: 'application/json' }, cache: 'no-store' }
       );
       if (upstream.ok) {
@@ -442,7 +444,7 @@ export async function handleAdminTestSheet(
       ...summary,
       error:
         summary.withImageCount === 0
-          ? `تم قراءة ${summary.totalRows} صنف، لكن لا توجد روابط صور صالحة من Google Drive في عمود «لينك الصورة». تأكد من رقم الورقة (gid) وصحة الروابط.`
+          ? `تم قراءة ${summary.totalRows} صنف، لكن لا توجد روابط صور صالحة من Google Drive في عمود «رابط الصورة المباشر» أو «لينك الصورة». تأكد من رقم الورقة (gid) وصحة الروابط.`
           : undefined,
     };
     sendJson(res, 200, payload, 'no-store');

@@ -24,7 +24,7 @@ import {
 } from '../src/lib/search.ts';
 import { normalizeArabic, parsePriceValue } from '../src/lib/text.ts';
 import { parseGoogleSheetInput } from '../src/lib/sheetUrl.ts';
-import { getHealthStatus } from '../src/server/catalogService.ts';
+import { getCatalogWithRevalidation, getHealthStatus } from '../src/server/catalogService.ts';
 import type { Product } from '../src/types/catalog.ts';
 
 function makeProduct(
@@ -480,3 +480,57 @@ test('parseGoogleSheetInput accepts official Google Sheet URLs and bare IDs whil
   assert.equal(parseGoogleSheetInput('').ok, false);
 });
 
+test('parseCatalogCsv prefers رابط الصورة المباشر when لينك الصورة holds display label text', () => {
+  const driveId = '125rZj93Ltw8XgfdzIwzWIBFuO8PPgkRP';
+  const csv = [
+    'الكود,اسم الصنف,العائلة,المجموعة,سعر البيع,لينك الصورة,رابط الصورة المباشر',
+    `1005603,SK-9410 K - طقم سكينة 4 ق,اطقم سكينة,السكاكين وأدوات القطع,"1,299",عرض الصورة,https://drive.google.com/thumbnail?id=${driveId}&sz=w800`,
+    `1005604,SK-9411 - سكينة مفرد,سكاكين,السكاكين وأدوات القطع,199,https://drive.google.com/file/d/${driveId}/view,`,
+  ].join('\n');
+
+  const products = parseCatalogCsv(csv, 'text/csv; charset=utf-8');
+  assert.equal(products.length, 2);
+  assert.equal(products[0].imageId, driveId);
+  assert.equal(products[0].price, 1299);
+  assert.equal(products[1].imageId, driveId);
+
+  assert.throws(
+    () => parseCatalogCsv('الكود,اسم الصنف,العائلة,المجموعة,سعر البيع\n1,صنف,عام,عام,10', 'text/csv'),
+    /رابط الصورة المباشر أو لينك الصورة/
+  );
+});
+
+test('real latest uploaded CSV parses cleanly into 538 visible and 218 imageless unique SKUs', () => {
+  const uploadedPath = path.resolve(
+    process.cwd(),
+    'public/assets/aistudio/____________________0763659e'
+  );
+  const text = fs.readFileSync(uploadedPath, 'utf8');
+  const all = parseCatalogCsv(text, 'text/csv; charset=utf-8');
+  const { visible, withoutImage } = splitCatalogByImage(all);
+
+  assert.equal(all.length, 756);
+  assert.equal(visible.length, 538);
+  assert.equal(withoutImage.length, 218);
+  assert.ok(visible.every((p) => typeof p.imageId === 'string' && p.imageId.length >= 10));
+});
+
+test('getCatalogWithRevalidation falls back to bundled public snapshot when env vars are unset', async () => {
+  const prevSheetId = process.env.SHEET_ID;
+  const prevSourceUrl = process.env.CATALOG_SOURCE_URL;
+  delete process.env.SHEET_ID;
+  delete process.env.CATALOG_SOURCE_URL;
+  try {
+    const { cache, stale } = await getCatalogWithRevalidation(false);
+    assert.equal(stale, false);
+    assert.equal(cache.sheetKey, 'bundled:default');
+    assert.equal(cache.products.length, 538);
+    assert.equal(cache.withoutImage.length, 218);
+
+    const allowedKeys = ['code', 'displayName', 'family', 'group', 'imageId', 'model', 'name', 'price'];
+    assert.deepEqual(Object.keys(cache.products[0]).sort(), allowedKeys);
+  } finally {
+    if (prevSheetId !== undefined) process.env.SHEET_ID = prevSheetId;
+    if (prevSourceUrl !== undefined) process.env.CATALOG_SOURCE_URL = prevSourceUrl;
+  }
+});

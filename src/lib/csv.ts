@@ -10,10 +10,10 @@ const REQUIRED_HEADERS = {
   family: normalizeArabic('العائلة'),
   group: normalizeArabic('المجموعة'),
   price: normalizeArabic('سعر البيع'),
-  image: normalizeArabic('لينك الصورة'),
 } as const;
 
-type HeaderKey = keyof typeof REQUIRED_HEADERS;
+const DIRECT_IMAGE_HEADER = normalizeArabic('رابط الصورة المباشر');
+const IMAGE_HEADER = normalizeArabic('لينك الصورة');
 
 export function looksLikeHtmlResponse(body: string, contentType?: string | null): boolean {
   if (contentType && contentType.toLowerCase().includes('text/html')) {
@@ -32,6 +32,7 @@ export function looksLikeHtmlResponse(body: string, contentType?: string | null)
 /**
  * Parses a Google Sheet CSV export using papaparse.
  * - Matches columns strictly by header name (never by position)
+ * - Accepts `رابط الصورة المباشر` and/or `لينك الصورة` (prefers direct URL when valid)
  * - Strips hidden RTL/LTR marks and trims all values
  * - Keeps `code` strictly as a string
  * - Skips rows with an empty code
@@ -62,22 +63,15 @@ export function parseCatalogCsv(csvText: string, contentType?: string | null): P
 
   const actualHeaders = new Set((parsed.meta.fields ?? []).map((h) => normalizeArabic(h)));
 
-  const headerMap: Record<HeaderKey, string> = {
-    code: REQUIRED_HEADERS.code,
-    name: REQUIRED_HEADERS.name,
-    family: REQUIRED_HEADERS.family,
-    group: REQUIRED_HEADERS.group,
-    price: REQUIRED_HEADERS.price,
-    image: REQUIRED_HEADERS.image,
-  };
-
   const missingHeaders: string[] = [];
-  if (!actualHeaders.has(headerMap.code)) missingHeaders.push('الكود');
-  if (!actualHeaders.has(headerMap.name)) missingHeaders.push('اسم الصنف');
-  if (!actualHeaders.has(headerMap.family)) missingHeaders.push('العائلة');
-  if (!actualHeaders.has(headerMap.group)) missingHeaders.push('المجموعة');
-  if (!actualHeaders.has(headerMap.price)) missingHeaders.push('سعر البيع');
-  if (!actualHeaders.has(headerMap.image)) missingHeaders.push('لينك الصورة');
+  if (!actualHeaders.has(REQUIRED_HEADERS.code)) missingHeaders.push('الكود');
+  if (!actualHeaders.has(REQUIRED_HEADERS.name)) missingHeaders.push('اسم الصنف');
+  if (!actualHeaders.has(REQUIRED_HEADERS.family)) missingHeaders.push('العائلة');
+  if (!actualHeaders.has(REQUIRED_HEADERS.group)) missingHeaders.push('المجموعة');
+  if (!actualHeaders.has(REQUIRED_HEADERS.price)) missingHeaders.push('سعر البيع');
+  if (!actualHeaders.has(DIRECT_IMAGE_HEADER) && !actualHeaders.has(IMAGE_HEADER)) {
+    missingHeaders.push('رابط الصورة المباشر أو لينك الصورة');
+  }
 
   if (missingHeaders.length > 0) {
     throw new Error(`أعمدة مفقودة في الجدول: ${missingHeaders.join('، ')}`);
@@ -87,19 +81,20 @@ export function parseCatalogCsv(csvText: string, contentType?: string | null): P
   const products: Product[] = [];
 
   for (const row of parsed.data) {
-    const code = cleanText(String(row[headerMap.code] ?? ''));
+    const code = cleanText(String(row[REQUIRED_HEADERS.code] ?? ''));
     if (!code) continue;
     if (seenCodes.has(code)) continue;
     seenCodes.add(code);
 
-    const name = cleanText(String(row[headerMap.name] ?? '')) || code;
+    const name = cleanText(String(row[REQUIRED_HEADERS.name] ?? '')) || code;
     const { model, displayName } = extractModelFromName(name);
-    const family = cleanText(String(row[headerMap.family] ?? '')) || 'عام';
-    const group = cleanText(String(row[headerMap.group] ?? '')) || 'عام';
-    const rawPrice = cleanText(String(row[headerMap.price] ?? ''));
+    const family = cleanText(String(row[REQUIRED_HEADERS.family] ?? '')) || 'عام';
+    const group = cleanText(String(row[REQUIRED_HEADERS.group] ?? '')) || 'عام';
+    const rawPrice = cleanText(String(row[REQUIRED_HEADERS.price] ?? ''));
     const price = parsePriceValue(rawPrice);
-    const rawImage = cleanText(String(row[headerMap.image] ?? ''));
-    const imageId = extractDriveFileId(rawImage);
+    const rawDirectImage = cleanText(String(row[DIRECT_IMAGE_HEADER] ?? ''));
+    const rawImage = cleanText(String(row[IMAGE_HEADER] ?? ''));
+    const imageId = extractDriveFileId(rawDirectImage) ?? extractDriveFileId(rawImage);
 
     products.push({
       code,
