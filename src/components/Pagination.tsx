@@ -55,7 +55,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           onClick={() => onPageChange(currentPage - 1)}
           disabled={currentPage <= 1}
           aria-label="الصفحة السابقة"
-          className="min-h-[44px] px-3.5 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[14px] font-medium inline-flex items-center gap-1 shadow-[0_1px_2px_rgba(31,36,33,0.04)] hover:bg-[#F6F3EE] hover:border-[#D8D2C8] disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+          className="min-h-[44px] px-3.5 rounded-[12px] border border-[#CFE0D7] bg-[#EDF5F0] text-[#1F4D3F] text-[14px] font-semibold inline-flex items-center gap-1 hover:bg-[#1F4D3F] hover:text-white hover:border-[#1F4D3F] disabled:opacity-40 disabled:bg-[var(--surface)] disabled:text-[var(--muted)] disabled:border-[var(--border)] disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
         >
           <ChevronRight className="w-4 h-4" />
           <span className="hidden sm:inline">السابق</span>
@@ -81,10 +81,10 @@ export const Pagination: React.FC<PaginationProps> = ({
               onClick={() => onPageChange(entry)}
               aria-current={active ? 'page' : undefined}
               aria-label={`صفحة ${entry}`}
-              className={`min-w-[44px] min-h-[44px] px-2 rounded-[12px] border text-[14px] tabular-nums transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
+              className={`min-w-[44px] min-h-[44px] px-2 rounded-[12px] border text-[14px] tabular-nums transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
                 active
-                  ? 'bg-[var(--accent)] border-[var(--accent)] text-white font-bold shadow-[0_8px_16px_-10px_rgba(31,77,63,0.8)]'
-                  : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] shadow-[0_1px_2px_rgba(31,36,33,0.04)] hover:bg-[#F6F3EE] hover:border-[#D8D2C8]'
+                  ? 'bg-gradient-to-b from-[#1F4D3F] to-[#14362B] border-[#14362B] text-white font-bold shadow-[0_8px_18px_-8px_rgba(20,54,43,0.8)]'
+                  : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:bg-[#EDF5F0] hover:border-[#C9DDD2] hover:text-[#1F4D3F]'
               }`}
             >
               {entry}
@@ -97,7 +97,7 @@ export const Pagination: React.FC<PaginationProps> = ({
           onClick={() => onPageChange(currentPage + 1)}
           disabled={currentPage >= totalPages}
           aria-label="الصفحة التالية"
-          className="min-h-[44px] px-3.5 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[14px] font-medium inline-flex items-center gap-1 shadow-[0_1px_2px_rgba(31,36,33,0.04)] hover:bg-[#F6F3EE] hover:border-[#D8D2C8] disabled:opacity-40 disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+          className="min-h-[44px] px-3.5 rounded-[12px] border border-[#CFE0D7] bg-[#EDF5F0] text-[#1F4D3F] text-[14px] font-semibold inline-flex items-center gap-1 hover:bg-[#1F4D3F] hover:text-white hover:border-[#1F4D3F] disabled:opacity-40 disabled:bg-[var(--surface)] disabled:text-[var(--muted)] disabled:border-[var(--border)] disabled:cursor-not-allowed transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
         >
           <span className="hidden sm:inline">التالي</span>
           <ChevronLeft className="w-4 h-4" />

@@ -126,13 +126,19 @@ export const ZoomModal: React.FC<ZoomModalProps> = ({ product, onClose }) => {
           {/* Product Details */}
           <div className="md:col-span-6 p-5 sm:p-7 flex flex-col gap-5">
             <div>
-              <h2 className="text-[21px] font-bold text-[var(--text)] leading-[1.4] mb-3">
+              <p className="text-[12.5px] font-semibold text-[#2C6A56] mb-1">
+                {product.family}
+              </p>
+              <h2 className="text-[21px] font-bold text-[var(--text)] leading-[1.4] mb-3.5">
                 <BdiText text={shownName} />
               </h2>
-              <p className="text-[30px] font-bold text-[var(--accent)] tabular-nums leading-none">
-                <bdi dir="ltr">{priceNumeric}</bdi>{' '}
-                <span className="text-[16px] font-bold">ج.م</span>
-              </p>
+              <div className="rounded-[14px] bg-[#EDF5F0] border border-[#CFE0D7] px-4 py-3 flex items-center justify-between gap-3">
+                <span className="text-[13px] font-medium text-[#345447]">سعر البيع</span>
+                <p className="text-[28px] font-bold text-[#14362B] tabular-nums leading-none">
+                  <bdi dir="ltr">{priceNumeric}</bdi>{' '}
+                  <span className="text-[15px] font-bold text-[#9E772C]">ج.م</span>
+                </p>
+              </div>
             </div>
 
             <dl className="divide-y divide-[var(--border)] border-y border-[var(--border)] text-[15px]">
@@ -174,12 +180,12 @@ export const ZoomModal: React.FC<ZoomModalProps> = ({ product, onClose }) => {
           <button
             type="button"
             onClick={handleCopyCode}
-            className="min-h-[48px] px-4 rounded-[12px] border border-[var(--border)] bg-[var(--surface)] text-[var(--text)] text-[15px] font-medium hover:bg-[var(--bg)] inline-flex items-center justify-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+            className="min-h-[48px] px-4 rounded-[12px] border border-[#CFE0D7] bg-[#EDF5F0] text-[#1F4D3F] text-[15px] font-semibold hover:bg-[#E1EFE7] inline-flex items-center justify-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
           >
             {copiedCode ? (
               <>
-                <Check className="w-4 h-4 text-[var(--accent)]" />
-                <span className="text-[var(--accent)]">تم النسخ</span>
+                <Check className="w-4 h-4 text-[#14362B]" />
+                <span className="text-[#14362B]">تم النسخ</span>
               </>
             ) : (
               <>
@@ -193,7 +199,7 @@ export const ZoomModal: React.FC<ZoomModalProps> = ({ product, onClose }) => {
             <button
               type="button"
               onClick={handleNativeShare}
-              className="min-h-[48px] px-4 rounded-[12px] bg-[var(--accent)] text-white text-[15px] font-bold hover:opacity-95 inline-flex items-center justify-center gap-2 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
+              className="min-h-[48px] px-4 rounded-[12px] bg-gradient-to-l from-[#14362B] to-[#2B6955] text-white text-[15px] font-bold shadow-[0_8px_18px_-8px_rgba(20,54,43,0.75)] hover:opacity-95 inline-flex items-center justify-center gap-2 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer"
             >
               <Share2 className="w-4 h-4" />
               <span>مشاركة الصنف</span>
@@ -203,7 +209,7 @@ export const ZoomModal: React.FC<ZoomModalProps> = ({ product, onClose }) => {
               href={whatsappUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="min-h-[48px] px-4 rounded-[12px] bg-[var(--accent)] text-white text-[15px] font-bold hover:opacity-95 inline-flex items-center justify-center gap-2 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              className="min-h-[48px] px-4 rounded-[12px] bg-gradient-to-l from-[#14362B] to-[#2B6955] text-white text-[15px] font-bold shadow-[0_8px_18px_-8px_rgba(20,54,43,0.75)] hover:opacity-95 inline-flex items-center justify-center gap-2 transition-opacity focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
             >
               <Share2 className="w-4 h-4" />
               <span>مشاركة الصنف</span>

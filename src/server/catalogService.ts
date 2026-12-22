@@ -144,7 +144,9 @@ export async function fetchLiveCatalogFromSheet(): Promise<CatalogSnapshot> {
     const { visible, withoutImage } = splitCatalogByImage(allProducts);
 
     if (visible.length === 0) {
-      throw new Error('لم يتم العثور على أصناف تحتوي على صور صالحة من Google Drive.');
+      throw new Error(
+        `تم قراءة ${allProducts.length} صنف من الشيت، لكن لم يتم العثور على روابط صور صالحة من Google Drive في عمود «لينك الصورة». تأكد من رقم SHEET_GID وصحة الروابط.`
+      );
     }
 
     return {
@@ -153,6 +155,76 @@ export async function fetchLiveCatalogFromSheet(): Promise<CatalogSnapshot> {
       lastUpdated: new Date().toISOString(),
       fetchedAt: Date.now(),
       sheetKey,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new Error('انتهت مهلة الاتصال بـ Google Sheets. حاول مرة أخرى.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function inspectGoogleSheet(
+  sheetId: string,
+  sheetGid: string
+): Promise<{
+  totalRows: number;
+  withImageCount: number;
+  withoutImageCount: number;
+  groupCount: number;
+  sampleNames: string[];
+}> {
+  if (!/^[a-zA-Z0-9_-]{15,}$/.test(sheetId)) {
+    throw new Error('صيغة SHEET_ID غير صحيحة. انسخ المعرّف فقط بين /d/ و /edit من رابط الشيت.');
+  }
+  if (!/^\d+$/.test(sheetGid)) {
+    throw new Error('صيغة SHEET_GID غير صحيحة. يجب أن يكون رقماً (مثل 0).');
+  }
+
+  const url = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(
+    sheetId
+  )}/export?format=csv&gid=${encodeURIComponent(sheetGid)}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+  try {
+    const response = await fetch(url, {
+      signal: controller.signal,
+      headers: {
+        Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.1',
+        'Cache-Control': 'no-cache',
+        Pragma: 'no-cache',
+      },
+      redirect: 'follow',
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      throw new Error(
+        'الشيت غير متاح للعامة. افتح مشاركة Google Sheet واجعلها «أي شخص لديه الرابط — عارض».'
+      );
+    }
+    if (response.status === 404) {
+      throw new Error('تعذر العثور على Google Sheet. تأكد من صحة رابط الشيت ورقم الورقة (gid).');
+    }
+    if (!response.ok) {
+      throw new Error(`فشل جلب البيانات من Google Sheets (رمز ${response.status}).`);
+    }
+
+    const contentType = response.headers.get('content-type');
+    const csvText = await response.text();
+    const allProducts = parseCatalogCsv(csvText, contentType);
+    const { visible, withoutImage } = splitCatalogByImage(allProducts);
+    const groups = new Set(visible.map((p) => p.group || 'عام'));
+
+    return {
+      totalRows: allProducts.length,
+      withImageCount: visible.length,
+      withoutImageCount: withoutImage.length,
+      groupCount: groups.size,
+      sampleNames: visible.slice(0, 3).map((p) => p.displayName || p.name),
     };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {

@@ -119,10 +119,10 @@ export const FilterControls: React.FC<FilterControlsProps> = ({
                     ? onApplyPricePreset('', '')
                     : onApplyPricePreset(preset.min, preset.max)
                 }
-                className={`min-h-[40px] px-2 rounded-[10px] border text-[12.5px] tabular-nums transition-colors cursor-pointer ${
+                className={`min-h-[40px] px-2 rounded-[10px] border text-[12.5px] tabular-nums transition-all cursor-pointer ${
                   active
-                    ? 'bg-[var(--accent)] border-[var(--accent)] text-white font-bold'
-                    : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:bg-[var(--bg)]'
+                    ? 'bg-gradient-to-l from-[#14362B] to-[#1F4D3F] border-[#14362B] text-white font-bold shadow-[0_6px_14px_-8px_rgba(20,54,43,0.7)]'
+                    : 'bg-[#F4F8F5] border-[#D4E2DA] text-[#1E3B30] hover:bg-[#E4EFE9] hover:border-[#B9D2C4]'
                 }`}
               >
                 {preset.label}
@@ -145,10 +145,10 @@ export const FilterControls: React.FC<FilterControlsProps> = ({
                 role="radio"
                 aria-checked={active}
                 onClick={() => onSelectSort(opt.value)}
-                className={`w-full min-h-[44px] px-3 rounded-[10px] text-[14px] text-right flex items-center justify-between transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
+                className={`w-full min-h-[44px] px-3 rounded-[10px] text-[14px] text-right flex items-center justify-between transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
                   active
-                    ? 'bg-[var(--accent)] text-white font-medium'
-                    : 'text-[var(--text)] hover:bg-[var(--bg)] border border-transparent hover:border-[var(--border)]'
+                    ? 'bg-gradient-to-l from-[#14362B] to-[#1F4D3F] text-white font-semibold shadow-[0_6px_14px_-8px_rgba(20,54,43,0.65)]'
+                    : 'text-[var(--text)] hover:bg-[#EDF5F0] border border-transparent hover:border-[#D4E2DA]'
                 }`}
               >
                 <span>{opt.label}</span>
@@ -166,10 +166,10 @@ export const FilterControls: React.FC<FilterControlsProps> = ({
             <button
               type="button"
               onClick={() => onSelectFamily('')}
-              className={`w-full min-h-[44px] px-3 rounded-[10px] text-[14px] text-right flex items-center justify-between gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
+              className={`w-full min-h-[44px] px-3 rounded-[10px] text-[14px] text-right flex items-center justify-between gap-2 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
                 selectedFamily === ''
-                  ? 'bg-[var(--accent)] text-white font-medium'
-                  : 'text-[var(--text)] hover:bg-[var(--bg)]'
+                  ? 'bg-gradient-to-l from-[#14362B] to-[#1F4D3F] text-white font-semibold shadow-[0_6px_14px_-8px_rgba(20,54,43,0.65)]'
+                  : 'text-[var(--text)] hover:bg-[#EDF5F0]'
               }`}
             >
               <span className="truncate">الكل</span>
@@ -189,10 +189,10 @@ export const FilterControls: React.FC<FilterControlsProps> = ({
                   key={fam.name}
                   type="button"
                   onClick={() => onSelectFamily(fam.name)}
-                  className={`w-full min-h-[44px] px-3 rounded-[10px] text-[14px] text-right flex items-center justify-between gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
+                  className={`w-full min-h-[44px] px-3 rounded-[10px] text-[14px] text-right flex items-center justify-between gap-2 transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] cursor-pointer ${
                     active
-                      ? 'bg-[var(--accent)] text-white font-medium'
-                      : 'text-[var(--text)] hover:bg-[var(--bg)]'
+                      ? 'bg-gradient-to-l from-[#14362B] to-[#1F4D3F] text-white font-semibold shadow-[0_6px_14px_-8px_rgba(20,54,43,0.65)]'
+                      : 'text-[var(--text)] hover:bg-[#EDF5F0]'
                   }`}
                 >
                   <span className="truncate">{fam.name}</span>
@@ -282,14 +282,14 @@ export const FilterBottomSheet: React.FC<FilterBottomSheetProps> = ({
               onClear();
               onClose();
             }}
-            className="min-h-[44px] px-4 rounded-[10px] border border-[var(--border)] text-[14px] font-medium text-[var(--text)] hover:bg-[var(--bg)] cursor-pointer"
+            className="min-h-[44px] px-4 rounded-[11px] border border-[#D4E2DA] bg-[#EDF5F0] text-[14px] font-semibold text-[#1F4D3F] hover:bg-[#E1EFE7] cursor-pointer"
           >
             إعادة ضبط
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="flex-1 min-h-[44px] px-4 rounded-[10px] bg-[var(--accent)] text-white text-[15px] font-bold cursor-pointer tabular-nums"
+            className="flex-1 min-h-[44px] px-4 rounded-[11px] bg-gradient-to-l from-[#14362B] to-[#1F4D3F] text-white text-[15px] font-bold shadow-[0_8px_18px_-10px_rgba(20,54,43,0.8)] hover:opacity-95 cursor-pointer tabular-nums"
           >
             عرض {resultCount} صنف
           </button>

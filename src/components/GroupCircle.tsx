@@ -29,16 +29,20 @@ export const GroupCircle: React.FC<GroupCircleProps> = ({
       className="group flex flex-col items-center gap-2 shrink-0 w-[74px] focus:outline-none cursor-pointer"
     >
       <span
-        className={`w-[64px] h-[64px] rounded-full bg-white overflow-hidden flex items-center justify-center transition-all duration-200 ${
-          active
-            ? 'ring-2 ring-[#1F4D3F] ring-offset-2 ring-offset-[var(--bg)] shadow-[0_8px_16px_-10px_rgba(31,77,63,0.7)]'
-            : 'border border-[var(--border)] shadow-[0_2px_8px_rgba(31,36,33,0.06)] group-hover:border-[#1F4D3F]/50 group-hover:shadow-[0_6px_14px_-8px_rgba(31,36,33,0.3)]'
+        className={`w-[64px] h-[64px] rounded-full overflow-hidden flex items-center justify-center transition-all duration-200 ${
+          isAll && active
+            ? 'bg-gradient-to-br from-[#14362B] to-[#2B6955] ring-2 ring-[#C29642] ring-offset-2 ring-offset-[var(--bg)] shadow-[0_8px_18px_-8px_rgba(20,54,43,0.65)]'
+            : active
+            ? 'bg-white ring-2 ring-[#1F4D3F] ring-offset-2 ring-offset-[var(--bg)] shadow-[0_8px_18px_-8px_rgba(31,77,63,0.65)]'
+            : 'bg-white border border-[#D4DFD8] shadow-[0_2px_8px_rgba(23,33,29,0.06)] group-hover:border-[#1F4D3F]/60 group-hover:shadow-[0_6px_14px_-8px_rgba(31,77,63,0.35)]'
         }`}
       >
         {isAll || !imageId || failed ? (
           <LayoutGrid
-            className="w-6 h-6 text-[#1F4D3F]"
-            strokeWidth={isAll ? 1.9 : 1.5}
+            className={`w-6 h-6 transition-colors ${
+              isAll && active ? 'text-[#E8CA82]' : 'text-[#1F4D3F]'
+            }`}
+            strokeWidth={isAll ? 2 : 1.5}
           />
         ) : (
           <ProductImage
@@ -54,8 +58,8 @@ export const GroupCircle: React.FC<GroupCircleProps> = ({
       <span
         className={`text-[12px] leading-[1.3] text-center w-full line-clamp-2 ${
           active
-            ? 'font-bold text-[#1F4D3F]'
-            : 'font-medium text-[var(--text)]/85 group-hover:text-[var(--text)]'
+            ? 'font-bold text-[#14362B]'
+            : 'font-medium text-[var(--text)]/85 group-hover:text-[#1F4D3F]'
         }`}
       >
         {label}

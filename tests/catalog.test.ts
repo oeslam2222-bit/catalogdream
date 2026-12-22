@@ -23,6 +23,7 @@ import {
   sortProducts,
 } from '../src/lib/search.ts';
 import { normalizeArabic, parsePriceValue } from '../src/lib/text.ts';
+import { parseGoogleSheetInput } from '../src/lib/sheetUrl.ts';
 import { getHealthStatus } from '../src/server/catalogService.ts';
 import type { Product } from '../src/types/catalog.ts';
 
@@ -432,3 +433,50 @@ test('getHealthStatus returns only safe boolean/count fields with no IDs or secr
     if (prevSheetId !== undefined) process.env.SHEET_ID = prevSheetId;
   }
 });
+
+test('parseGoogleSheetInput accepts official Google Sheet URLs and bare IDs while rejecting unsafe URLs', () => {
+  const sampleId = '1AbCdEfGhIjKlMnOpQrStUvWxYz_123456';
+
+  assert.deepEqual(
+    parseGoogleSheetInput(
+      `https://docs.google.com/spreadsheets/d/${sampleId}/edit#gid=98765`
+    ),
+    { ok: true, value: { sheetId: sampleId, sheetGid: '98765' } }
+  );
+  assert.deepEqual(
+    parseGoogleSheetInput(
+      `https://docs.google.com/spreadsheets/d/${sampleId}/edit?usp=sharing&gid=42`
+    ),
+    { ok: true, value: { sheetId: sampleId, sheetGid: '42' } }
+  );
+  assert.deepEqual(
+    parseGoogleSheetInput(
+      `https://docs.google.com/spreadsheets/d/${sampleId}/edit#gid=11`,
+      '77'
+    ),
+    { ok: true, value: { sheetId: sampleId, sheetGid: '77' } }
+  );
+  assert.deepEqual(parseGoogleSheetInput(sampleId), {
+    ok: true,
+    value: { sheetId: sampleId, sheetGid: '0' },
+  });
+
+  // Reject publish-to-web URLs, non-docs.google.com hosts, HTTP, and invalid GIDs
+  assert.equal(
+    parseGoogleSheetInput(
+      `https://docs.google.com/spreadsheets/d/e/2PACX-1vTestSheetId12345/pubhtml`
+    ).ok,
+    false
+  );
+  assert.equal(
+    parseGoogleSheetInput(`https://evil.example.com/spreadsheets/d/${sampleId}/edit`).ok,
+    false
+  );
+  assert.equal(
+    parseGoogleSheetInput(`http://docs.google.com/spreadsheets/d/${sampleId}/edit`).ok,
+    false
+  );
+  assert.equal(parseGoogleSheetInput(sampleId, 'abc').ok, false);
+  assert.equal(parseGoogleSheetInput('').ok, false);
+});
+

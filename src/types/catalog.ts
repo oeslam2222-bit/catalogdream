@@ -31,6 +31,20 @@ export interface PublicConfigResponse {
   authenticated: boolean;
   hasLogo: boolean;
   sheetConfigured: boolean;
+  adminConfigured: boolean;
+  adminAuthenticated: boolean;
+}
+
+export interface AdminSheetTestResponse {
+  ok: boolean;
+  sheetId: string;
+  sheetGid: string;
+  totalRows: number;
+  withImageCount: number;
+  withoutImageCount: number;
+  groupCount: number;
+  sampleNames: string[];
+  error?: string;
 }
 
 export type SortOption = 'default' | 'price-asc' | 'price-desc' | 'name-asc';

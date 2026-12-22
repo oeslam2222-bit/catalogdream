@@ -125,7 +125,7 @@ export async function exportElementPagesToPdf(
     const rect = page.getBoundingClientRect();
     const canvas = await html2canvas(page, {
       scale: RENDER_SCALE,
-      backgroundColor: '#FFFFFF',
+      backgroundColor: '#F4F6F4',
       useCORS: true,
       logging: false,
       imageTimeout: 15_000,

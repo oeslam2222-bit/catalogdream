@@ -1,8 +1,40 @@
-export const getSheetId = (): string => (process.env.SHEET_ID ?? '').trim();
+export interface RuntimeSheetOverride {
+  sheetId: string;
+  sheetGid: string;
+  updatedAt: string;
+}
 
-export const getSheetGid = (): string => (process.env.SHEET_GID ?? '0').trim() || '0';
+// In-memory runtime override (takes effect immediately without touching files or exposing secrets).
+let runtimeSheetOverride: RuntimeSheetOverride | null = null;
+
+export function setRuntimeSheetOverride(sheetId: string, sheetGid: string): RuntimeSheetOverride {
+  runtimeSheetOverride = {
+    sheetId: sheetId.trim(),
+    sheetGid: (sheetGid.trim() || '0'),
+    updatedAt: new Date().toISOString(),
+  };
+  return runtimeSheetOverride;
+}
+
+export function getRuntimeSheetOverride(): RuntimeSheetOverride | null {
+  return runtimeSheetOverride;
+}
+
+export function clearRuntimeSheetOverride(): void {
+  runtimeSheetOverride = null;
+}
+
+export const getSheetId = (): string =>
+  runtimeSheetOverride?.sheetId || (process.env.SHEET_ID ?? '').trim();
+
+export const getSheetGid = (): string =>
+  runtimeSheetOverride?.sheetGid || (process.env.SHEET_GID ?? '0').trim() || '0';
 
 export const getAccessCode = (): string => (process.env.ACCESS_CODE ?? '').trim();
+
+export const getAdminPassword = (): string => (process.env.ADMIN_PASSWORD ?? '').trim();
+
+export const isAdminPasswordConfigured = (): boolean => Boolean(getAdminPassword());
 
 /**
  * Optional base URL of a published copy of this app (for example the Vercel

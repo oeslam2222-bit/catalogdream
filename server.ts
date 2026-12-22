@@ -7,6 +7,10 @@ import { parseCatalogCsv, splitCatalogByImage } from './src/lib/csv.ts';
 import { getCatalogWithRevalidation } from './src/server/catalogService.ts';
 import { getSheetId } from './src/server/env.ts';
 import {
+  handleAdminLogout,
+  handleAdminSaveSheet,
+  handleAdminTestSheet,
+  handleAdminVerify,
   handleAuthLogout,
   handleAuthVerify,
   handleCatalog,
@@ -91,6 +95,18 @@ async function startServer() {
   });
   app.get('/api/image', async (req: Request, res: Response) => {
     await handleImage(req, res);
+  });
+  app.post('/api/admin/verify', async (req: Request, res: Response) => {
+    await handleAdminVerify(req, res);
+  });
+  app.post('/api/admin/logout', (req: Request, res: Response) => {
+    handleAdminLogout(req, res);
+  });
+  app.post('/api/admin/test', async (req: Request, res: Response) => {
+    await handleAdminTestSheet(req, res);
+  });
+  app.post('/api/admin/sheet', async (req: Request, res: Response) => {
+    await handleAdminSaveSheet(req, res);
   });
 
   // Dev-only endpoint for /dev/images visual crop audit (strictly blocked in production).
